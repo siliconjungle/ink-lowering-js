@@ -54,5 +54,10 @@
       "reason": "Required generic shared-record construction implementation and adversarial conformance inputs for the single-source game compiler."
     }
   ],
-  "safe_to_remove": []
+  "safe_to_remove": [
+    {
+      "path": "target",
+      "reason": "Completed 2026-12-04 effect-reply capture validation: full JavaScript lowering suite and final compiled shared-memory/getter/replay/fallback regression passed. Git history, Cargo inputs and tests reproduce the validation; generated build output is not a selected reproducibility baseline. Retire under the combined storage policy when active-worker and recent-output protections permit."
+    }
+  ]
 }

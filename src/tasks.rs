@@ -25,6 +25,28 @@ const RUNTIME: &str = r#"class TaskFailed extends Error { constructor(message, t
 const __skip = Symbol('skip');
 const __isErr = v => v !== null && typeof v === 'object' && Object.hasOwn(v, 'Err');
 const __caller = state => typeof state === 'function' ? state : (n, a) => state.invoke(n, a).result;
+// Capture portable Ink value containers once, before typed acceptance. Typed
+// arrays become owned Lists, including views backed by shared memory.
+function __taskCapture(value) {
+  const root = {value: structuredClone(value)}, pending = [root], seen = new WeakSet();
+  while (pending.length) {
+    const object = pending.pop();
+    if (seen.has(object)) continue;
+    seen.add(object);
+    for (const key of Object.keys(object)) {
+      let child = object[key];
+      if (ArrayBuffer.isView(child) && !(child instanceof DataView)) object[key] = child = Array.from(child);
+      if (child !== null && typeof child === 'object') {
+        const prototype = Object.getPrototypeOf(child);
+        if (!Array.isArray(child) && prototype !== Object.prototype && prototype !== null)
+          throw TypeError('effect values require portable Ink containers');
+        pending.push(child);
+      }
+    }
+  }
+  return root.value;
+}
+
 function __limit(n) { let active = 0; const queue = []; return async f => { if (active >= n) await new Promise(r => queue.push(r)); active++; try { return await f(); } finally { active--; queue.shift()?.(); } }; }
 "#;
 
@@ -110,7 +132,7 @@ fn task(g: &Graph, module: &CheckedModule, graphs: &[Graph]) -> LangResult<Strin
                 let accept = serde_json::to_string(s.accept.as_ref().ok_or("tasks: accept")?).unwrap();
                 let quoted = serde_json::to_string(effect).unwrap();
                 body.push_str(&format!(
-                    "    return run(async () => {{\n      const values = [{values}];\n      const record = {{step: {i}, effect: {quoted}, args: values, outcome: 'accepted'}};\n      let reply, failed = false;\n      if (replay) {{ const r = replay.get({i}); if (!r || r.effect !== {quoted}) throw Error('trace has no reply for step {}'); if (Object.hasOwn(r, 'error')) {{ failed = true; record.error = r.error; }} else {{ reply = r.reply; record.reply = reply; }} }}\n      else {{ try {{ const h = effects[{quoted}]; if (typeof h !== 'function') throw Error('no handler for effect ' + {quoted}); if ({i} > ctl.failedAt) throw Error('an earlier step ended the task'); const own = new AbortController(); controllers.set({i}, own); try {{ reply = await h(...values, {{effect: declared[{quoted}], step: {i}, task: {task_name}, signal: signal ? AbortSignal.any([own.signal, signal]) : own.signal}}); }} finally {{ controllers.delete({i}); }} record.reply = reply; }} catch (e) {{ failed = true; record.error = String(e?.message ?? e); }} }}\n      let accepted = false;\n      if (!failed) {{ try {{ accepted = (await call({accept}, [{uses}{comma}reply])) === true; }} catch {{ accepted = false; }} }}\n      ctl.records.push(record);\n      if (accepted) return reply;\n",
+                    "    return run(async () => {{\n      const values = [{values}];\n      const record = {{step: {i}, effect: {quoted}, args: __taskCapture(values), outcome: 'accepted'}};\n      let reply, failed = false;\n      if (replay) {{ const r = replay.get({i}); if (!r || r.effect !== {quoted}) throw Error('trace has no reply for step {}'); if (Object.hasOwn(r, 'error')) {{ failed = true; record.error = r.error; }} else {{ try {{ reply = __taskCapture(r.reply); record.reply = reply; }} catch (e) {{ failed = true; record.error = String(e?.message ?? e); }} }} }}\n      else {{ try {{ const h = effects[{quoted}]; if (typeof h !== 'function') throw Error('no handler for effect ' + {quoted}); if ({i} > ctl.failedAt) throw Error('an earlier step ended the task'); const own = new AbortController(); controllers.set({i}, own); try {{ reply = __taskCapture(await h(...__taskCapture(values), {{effect: declared[{quoted}], step: {i}, task: {task_name}, signal: signal ? AbortSignal.any([own.signal, signal]) : own.signal}})); }} finally {{ controllers.delete({i}); }} record.reply = reply; }} catch (e) {{ failed = true; record.error = String(e?.message ?? e); }} }}\n      let accepted = false;\n      if (!failed) {{ try {{ accepted = (await call({accept}, [{uses}{comma}reply])) === true; }} catch {{ accepted = false; }} }}\n      ctl.records.push(record);\n      if (accepted) return reply;\n",
                     i + 1,
                     task_name = serde_json::to_string(&t.name).unwrap(),
                     comma = if uses.is_empty() { "" } else { ", " },
