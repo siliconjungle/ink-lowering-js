@@ -358,3 +358,11 @@ complete state and numerical histories are also checked in the distribution.
 
 Project code and documentation are [MIT licensed](LICENSE). Third-party dependencies,
 vendored projects and research data retain their own licenses and notices.
+
+Large checked modules that exceed ordinary emission work can retry with bounded
+shared record-construction templates. Unchanged fields retain their typed reads;
+overrides run through synchronous callbacks at their original field positions.
+This preserves borrowed getters, failures, prototypes, exact float carriers and
+loop snapshots. Owned records retain ordinary emission. Existing modules that fit
+ordinary emission keep identical output; no core or target limit is raised.
+This is literal code sharing, not a rewrite or a profitability claim.

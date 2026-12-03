@@ -121,6 +121,7 @@ pub(super) fn call(e: &mut Emitter<'_>, f: &Function, actuals: &[String]) -> Opt
     let split = e.split.clone();
     let local_values = e.local_values.clone();
     let outlines = e.outlines.clone();
+    let record_constructors = e.record_constructors.clone();
     e.local_values.enabled &= super::scalar_records::straight(f,e.p);
     let immutable = e.immutable_locals.clone();
     let floats = e.f32_numbers.clone();
@@ -163,6 +164,7 @@ pub(super) fn call(e: &mut Emitter<'_>, f: &Function, actuals: &[String]) -> Opt
     e.split = split;
     e.local_values = local_values;
     e.outlines = outlines;
+    e.record_constructors = record_constructors;
     e.immutable_locals = immutable;
     e.f32_numbers = floats;
     e.normalized_f32 = normalized;

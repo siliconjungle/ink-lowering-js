@@ -11,6 +11,7 @@ pub struct Emission {
 pub mod definition;
 pub mod portable_definition;
 mod state;
+mod record_constructors;
 mod state_capture;
 mod state_float;
 mod value_layout;
@@ -313,6 +314,7 @@ struct Emitter<'a> {
     p: &'a Program,
     next: usize,
     budget: usize,
+    diagnostic_context: String,
     // Repeated scalar literal text is context-free after its exact numeric type
     // and carrier mode are known. This caches emitted text, never runtime values
     // or generated locals. Every new entry still spends the ordinary budget.
@@ -353,6 +355,7 @@ struct Emitter<'a> {
     inline_depth: usize,
     inline_nodes: usize,
     inline_source: usize,
+    record_constructors: record_constructors::Constructors,
 }
 /// Fields of an emitted record literal whose values are all plain locals.
 fn record_literal_fields(value: &str, fields: &[String]) -> Option<Vec<String>> {
@@ -616,7 +619,7 @@ impl Emitter<'_> {
         conversion: &str,
     ) -> LangResult<String> {
         if self.budget == 0 {
-            return Err("JavaScript emission budget exceeded".into());
+            return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));
         }
         self.budget -= 1;
         let Type::List(output) = ty else {
@@ -1201,7 +1204,7 @@ impl Emitter<'_> {
     }
     fn expr_inner(&mut self, e: &Expr, env: &Env, want: Option<&Type>, count_number: bool) -> LangResult<String> {
         if self.budget==0 && !matches!(e,Expr::Num(_)|Expr::Float(_)|Expr::Double(_)|Expr::Bool(_)|Expr::Unit){
-            return Err("JavaScript emission budget exceeded".into());
+            return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));
         }
         let t = self.infer(e, env, want)?;
         let literal=match e{
@@ -1211,7 +1214,7 @@ impl Emitter<'_> {
         }.map(|(kind,bits)|(kind,bits,self.native_f32,count_number));
         if let Some(key)=literal{
             if let Some(value)=self.literal_text.get(&key){return Ok(value.clone());}
-            if self.budget==0{return Err("JavaScript emission budget exceeded".into());}
+            if self.budget==0{return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));}
             self.budget-=1;
             let value=match e{
                 Expr::Num(n)if count_number=>n.to_string(),
@@ -1229,7 +1232,7 @@ impl Emitter<'_> {
             return Ok(value);
         }
         if self.budget == 0 {
-            return Err("JavaScript emission budget exceeded".into());
+            return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));
         }
         self.budget -= 1;
         Ok(match e {
@@ -1305,6 +1308,7 @@ impl Emitter<'_> {
                 self.expr(&fields[0].1,env,Some(&self.p.records[n][0].1))?
             }
             Expr::Record(n, fields) => {
+                if let Some(value)=record_constructors::construct(self,n,fields,env,&t)? {return Ok(value);}
                 let mut values = Vec::new();
                 let mut slots = Vec::new();
                 for (field, expr) in fields {
@@ -2112,6 +2116,22 @@ fn lower_with_layout(
     protocol:Option<&ink_core::protocol::CheckedProtocol>,
     kernels:&[Option<String>],
 ) -> LangResult<Emission> {
+    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false) {
+        Err(error) if error.starts_with("JavaScript emission budget exceeded") =>
+            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true),
+        result => result,
+    }
+}
+fn lower_with_layout_inner(
+    module: &CheckedModule,
+    layout: Option<&ink_core::snapshot_wire::Layout>,
+    elisions: &BTreeSet<String>,
+    sum_types:&[Type],
+    boundary_readers:&[ink_core::physical::BoundaryReader],
+    protocol:Option<&ink_core::protocol::CheckedProtocol>,
+    kernels:&[Option<String>],
+    record_copies:bool,
+) -> LangResult<Emission> {
     let p = module.program();
     let _declared = DeclaredScope::enter(p);
     let has_state = !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty();
@@ -2129,6 +2149,7 @@ fn lower_with_layout(
         p,
         next: 0,
         budget: 200_000,
+        diagnostic_context: "initialization".into(),
         literal_text: BTreeMap::new(),
         depth: 0,
         lines: String::new(),
@@ -2146,6 +2167,7 @@ fn lower_with_layout(
         prepared_sums: BTreeMap::new(),
         local_values: Default::default(),
         outlines: scalar_records::Outlines::new(p),
+        record_constructors: record_constructors::Constructors::new(record_copies && elisions.is_empty() && sum_types.is_empty()),
         inline_depth: 0,
         inline_nodes: 16_384,
         inline_source: 262_144,
@@ -2154,6 +2176,7 @@ fn lower_with_layout(
     let mut functions = vec![];
     let mut input_types = vec![];
     for (i, f) in p.functions.iter().enumerate() {
+        emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
         let params = f
             .params
@@ -2244,6 +2267,7 @@ fn lower_with_layout(
     // change the ordinary entrypoints' emission resource limits.
     emitter.budget = 200_000;
     for (i, f) in p.functions.iter().enumerate() {
+        emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if !matches!(f.result, Type::List(_)) {
             continue;
         }
@@ -2286,6 +2310,7 @@ fn lower_with_layout(
     let (prepared_source, prepared_metadata) = prepared::emit(&mut emitter);
     scalar_records::emit(&mut emitter, &mut javascript);
     javascript.push_str(&emitter.equality.source());
+    javascript.push_str(&emitter.record_constructors.source());
     let mut interface = json!({"schema":1,"backend":"javascript","abi":"ink-javascript-trusted-values-v2","destination_abi":{"name":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned","capacity":"trusted","aliasing":"destination-disjoint-from-all-reachable-inputs","tail":"unwritten"},"core_semantics":module.semantics(),"core_sha256":module.identity()?,"functions":functions});
     interface["prepared_compiled"] = json!({"semantics":"sealed-value-residual-v1","functions":prepared_metadata,"lifetime":"prepared token","evaluation":"lazy source-order; successful bindings only"});
     interface["prepared_compiled"]["destination"]=json!({"call":"callPreparedCompiledInto","inputs":"sealed compiled values","ownership":"caller-owned","capacity":"trusted","tail":"unwritten","structured_elements":"detached","float_values":"trusted public representation","failure":"destination may be partially written"});
@@ -2497,6 +2522,7 @@ export function callOwned(name,args,limits={}){
     // The wire contract built for the interface above, not rebuilt.
     javascript.push_str(&compiled_values::emit(p,elisions,native_f32,&emitter.equality.sums,boundary_readers,&interface["wire"])?);
     for (i, f) in p.functions.iter().enumerate() {
+        emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if matches!(f.result, Type::List(_))
             && (!elisions.is_empty() || !sum_types.is_empty() || interface["functions"][i]["result"]["element"]
                 .to_string()

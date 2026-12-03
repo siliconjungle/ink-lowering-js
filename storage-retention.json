@@ -44,6 +44,14 @@
     {
       "path": "tests",
       "reason": "Repository source/history or exact dependency validation input; existing generated outputs require separate classification."
+    },
+    {
+      "path": "src/record_constructors.rs",
+      "reason": "Required generic shared-record construction implementation and adversarial conformance inputs for the single-source game compiler."
+    },
+    {
+      "path": "src/record_constructor_tests.rs",
+      "reason": "Required generic shared-record construction implementation and adversarial conformance inputs for the single-source game compiler."
     }
   ],
   "safe_to_remove": []

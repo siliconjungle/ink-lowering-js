@@ -364,6 +364,7 @@ pub(super) fn emit(e: &mut Emitter<'_>, javascript: &mut String) {
         e.in_place =
             ink_core::in_place::analyse_with_result(&f.body, &f.params, Some(&f.result), e.p);
         let outlines = e.outlines.clone();
+        let record_constructors = e.record_constructors.clone();
         let split = e.split.clone();
         let immutable = e.immutable_locals.clone();
         let floats = e.f32_numbers.clone();
@@ -394,6 +395,7 @@ pub(super) fn emit(e: &mut Emitter<'_>, javascript: &mut String) {
             }
             _ => {
                 e.outlines = outlines;
+                e.record_constructors = record_constructors;
                 e.callbacks = callbacks;
                 e.equality = equality;
                 e.split = split;
