@@ -77,7 +77,7 @@ dependencies = [
 [[package]]
 name = "ink-core"
 version = "0.1.0"
-source = "git+https://github.com/siliconjungle/ink-lang?rev=b49e8b9a3690811540c187af5af4dcaa446fa140#b49e8b9a3690811540c187af5af4dcaa446fa140"
+source = "git+https://github.com/siliconjungle/ink-lang?rev=ae423b7745a9cc683e1cee85e200130acfc08254#ae423b7745a9cc683e1cee85e200130acfc08254"
 dependencies = [
  "num-bigint",
  "num-traits",
