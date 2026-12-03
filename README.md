@@ -339,6 +339,15 @@ list fields retain every typed read and getter/error position. The stateful bit
 lane is unchanged. See `tests/f32_carriers.rs` and the distribution's
 `docs/normalized-f32-carriers.md`; these facts grant no arithmetic rewrite.
 
+Emission reuses the text of repeated scalar numeric, Boolean and Unit literals,
+keyed by exact numeric type, bits, float representation and count context. It
+caches no runtime value, object or generated local. New literal text and ordinary
+expression work still spend the 200,000 emission budget; the text cache itself
+has the same entry bound. Distinct literals and repeated variable work still
+exhaust that budget. Literal checking, NaN payload reinterpretation, signed zero,
+ownership and detached public results retain their existing meanings. See
+`tests/literal_text.rs`; this grants no numerical rewrite or profitability fact.
+
 ## License
 
 Project code and documentation are [MIT licensed](LICENSE). Third-party dependencies,

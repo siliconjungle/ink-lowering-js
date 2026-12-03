@@ -313,6 +313,10 @@ struct Emitter<'a> {
     p: &'a Program,
     next: usize,
     budget: usize,
+    // Repeated scalar literal text is context-free after its exact numeric type
+    // and carrier mode are known. This caches emitted text, never runtime values
+    // or generated locals. Every new entry still spends the ordinary budget.
+    literal_text: BTreeMap<(u8,u64,bool,bool),String>,
     depth: usize,
     lines: String,
     callbacks: Vec<(String, String)>,
@@ -1196,11 +1200,38 @@ impl Emitter<'_> {
         result
     }
     fn expr_inner(&mut self, e: &Expr, env: &Env, want: Option<&Type>, count_number: bool) -> LangResult<String> {
+        if self.budget==0 && !matches!(e,Expr::Num(_)|Expr::Float(_)|Expr::Double(_)|Expr::Bool(_)|Expr::Unit){
+            return Err("JavaScript emission budget exceeded".into());
+        }
+        let t = self.infer(e, env, want)?;
+        let literal=match e{
+            Expr::Num(n)=>match t{Type::U32=>Some((0,*n)),Type::U64=>Some((1,*n)),Type::I32=>Some((2,*n)),Type::F32=>Some((3,*n)),Type::F64=>Some((4,*n)),Type::Int=>Some((5,*n)),_=>None},
+            Expr::Float(b)=>Some((6,u64::from(*b))),Expr::Double(b)=>Some((7,*b)),
+            Expr::Bool(b)=>Some((8,u64::from(*b))),Expr::Unit=>Some((9,0)),_=>None,
+        }.map(|(kind,bits)|(kind,bits,self.native_f32,count_number));
+        if let Some(key)=literal{
+            if let Some(value)=self.literal_text.get(&key){return Ok(value.clone());}
+            if self.budget==0{return Err("JavaScript emission budget exceeded".into());}
+            self.budget-=1;
+            let value=match e{
+                Expr::Num(n)if count_number=>n.to_string(),
+                Expr::Num(n)=>match t{
+                    Type::U64|Type::Int=>format!("{n}n"),
+                    Type::F32 if self.native_f32=>float_literal((*n as f32).to_bits()),
+                    Type::F32=>format!("{}",(*n as f32).to_bits()),
+                    Type::F64=>double_literal((*n as f64).to_bits()),_=>n.to_string(),
+                },
+                Expr::Float(b)if self.native_f32=>float_literal(*b),Expr::Float(b)=>b.to_string(),
+                Expr::Double(b)=>double_literal(*b),Expr::Bool(b)=>b.to_string(),Expr::Unit=>"null".into(),
+                _=>unreachable!(),
+            };
+            if self.literal_text.len()<200_000{self.literal_text.insert(key,value.clone());}
+            return Ok(value);
+        }
         if self.budget == 0 {
             return Err("JavaScript emission budget exceeded".into());
         }
         self.budget -= 1;
-        let t = self.infer(e, env, want)?;
         Ok(match e {
             Expr::Num(n) if count_number => n.to_string(),
             Expr::Num(n) => match t {
@@ -2098,6 +2129,7 @@ fn lower_with_layout(
         p,
         next: 0,
         budget: 200_000,
+        literal_text: BTreeMap::new(),
         depth: 0,
         lines: String::new(),
         callbacks: Vec::new(),
