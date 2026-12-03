@@ -65,7 +65,7 @@ dependencies = [
 [[package]]
 name = "ink-abi"
 version = "0.1.0"
-source = "git+https://github.com/siliconjungle/ink-abi?rev=bc1aa1e31363395928856a6c26dd26d2522ac87a#bc1aa1e31363395928856a6c26dd26d2522ac87a"
+source = "git+https://github.com/siliconjungle/ink-abi?rev=fe1d769fa8093dfac563b258329c49ee511d7156#fe1d769fa8093dfac563b258329c49ee511d7156"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -77,7 +77,7 @@ dependencies = [
 [[package]]
 name = "ink-core"
 version = "0.1.0"
-source = "git+https://github.com/siliconjungle/ink-lang?rev=e0834c5403a511931a4b50fee1b741e6b8af2ca6#e0834c5403a511931a4b50fee1b741e6b8af2ca6"
+source = "git+https://github.com/siliconjungle/ink-lang?rev=b49e8b9a3690811540c187af5af4dcaa446fa140#b49e8b9a3690811540c187af5af4dcaa446fa140"
 dependencies = [
  "num-bigint",
  "num-traits",

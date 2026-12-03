@@ -514,7 +514,12 @@ impl StateEmitter<'_> {
                     }
                     let raw = self.expr(xs, env, None)?;
                     let x=self.equality.sums.view_type(self.p,&xt,&raw)?;
-                    if n == "concat" {
+                    if n == "at_or" {
+                        let Type::List(inner)=&xt else{return Err("JavaScript at_or needs List".into());};
+                        let index=self.expr(&args[0],env,Some(&Type::U32))?;
+                        let fallback=self.expr(&args[1],env,Some(inner))?;
+                        format!("((values,index,fallback)=>index<values.length?values[index]:fallback)({x},{index},{fallback})")
+                    } else if n == "concat" {
                         format!("({x}).concat({})", self.expr(&args[0], env, Some(&xt))?)
                     } else if n == "fold" {
                         let (a, b, tag_a, tag_b) = match &xt {

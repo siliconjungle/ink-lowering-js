@@ -348,6 +348,12 @@ exhaust that budget. Literal checking, NaN payload reinterpretation, signed zero
 ownership and detached public results retain their existing meanings. See
 `tests/literal_text.rs`; this grants no numerical rewrite or profitability fact.
 
+Stateful list `at_or` evaluates the receiver, index and fallback eagerly in source
+order. Returned structured rows retain detached public results, and prepared
+calls retain their captured inputs. Invalid fallback inputs still reject when
+the selected index is present. `tests/state_at_or.rs` checks these boundaries;
+complete state and numerical histories are also checked in the distribution.
+
 ## License
 
 Project code and documentation are [MIT licensed](LICENSE). Third-party dependencies,
