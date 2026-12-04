@@ -1,6 +1,6 @@
 # Nested input conversion observations, 4 December 2026
 
-Implementation source: `cc4b3dcab5d8307bc86f21bda0916e279dddc3cc`. Baseline lowering:
+Implementation source: `69ac583a694b37d355c6ba3e1b3ee24075eb3d12`. Baseline lowering:
 `660be2b93f88b12b2d62b11e4b8ed3e62c904093`. The exact source and core hashes,
 locked emitter dependencies, all 99 cells and every raw round are retained in
 [results.json](results.json) and [the reproduction driver](README.md).
@@ -12,23 +12,24 @@ shared-machine observations of designed fixtures, not population estimates.
 
 | F64 fields | Operation | Rows | Baseline µs | Candidate µs | Median paired speedup |
 | --- | --- | --- | --- | --- | --- |
-| 8 | scanned | 2048 | 370.4049 | 308.9974 | 1.205× |
-| 32 | direct | 1 | 0.4169 | 0.1565 | 2.908× |
-| 32 | scanned | 2048 | 904.5572 | 321.5912 | 2.862× |
-| 32 | projected | 2048 | 911.5051 | 335.5456 | 2.753× |
-| 32 | inner | 1 | 5.1802 | 0.9936 | 5.479× |
-| 32 | whole | 1 | 0.9886 | 1.0904 | 0.980× |
-| 32 | flat | 1 | 0.0267 | 0.0358 | 0.727× |
+| 8 | scanned | 2048 | 452.8750 | 380.7708 | 1.250× |
+| 32 | direct | 1 | 0.4944 | 0.1695 | 2.619× |
+| 32 | inner | 1 | 6.3039 | 1.2137 | 5.268× |
+| 32 | whole | 1 | 1.2757 | 1.2697 | 1.004× |
+| 32 | flat | 1 | 0.0431 | 0.0435 | 0.993× |
+| 32 | scanned | 2048 | 1088.5208 | 364.6237 | 2.828× |
+| 32 | projected | 2048 | 1085.4115 | 382.2474 | 2.747× |
 
 The time columns are medians of process medians. The speedup is the median of
 paired process ratios, so it need not equal the ratio of the displayed times.
 The large nested observations consistently improve. Binary-codec calls mostly
 remain near baseline because their checked decoder is a different execution
-boundary. Small/whole-value and mixed-module flat controls retain losses; the
-flat 32-field module's roughly 27 ns baseline versus 36 ns candidate is a material
-relative microbenchmark regression. Standalone flat, whole-value and already
-native F32 controls retain byte-identical emitted programs. No zero-regression,
-whole-game, browser-frame, memory-peak or universal speed claim follows.
+boundary. Small and mixed-module controls vary substantially across processes;
+the flat 32-field median is 0.993×, with individual pairs as low as 0.504×. Earlier
+acquisitions showed larger median losses on the same tiny flat control. These
+adverse observations are not evidence of zero regression. Standalone flat,
+whole-value and already native F32 controls retain byte-identical emitted programs.
+No whole-game, browser-frame, memory-peak or universal speed claim follows.
 
 At width 32, plain generated JavaScript is smaller, while gzip/Brotli sizes are
 slightly larger. This is a conversion-work improvement, not a general executable
