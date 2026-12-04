@@ -14,13 +14,15 @@ class __CompiledHandle{
 }
 Object.setPrototypeOf(__CompiledHandle.prototype,null);delete __CompiledHandle.prototype.constructor;Object.freeze(__CompiledHandle.prototype);
 const __compiledBindings=new WeakMap();
-function __compiledHandle(identity,value,guaranteed=false){return new __CompiledHandle({identity,value,guaranteed});}
-function __compiledEntry(handle,identity){
+function __compiledTypedEntry(handle,codec){return __compiledEntry(handle,codec.identity,__compiledBindings.get(codec).policy);}
+function __compiledResult(codec,value){return __compiledHandle(codec.identity,value,true,__compiledBindings.get(codec).policy);}
+function __compiledHandle(identity,value,guaranteed=false,policy=null){return new __CompiledHandle({identity,value,guaranteed,policy});}
+function __compiledEntry(handle,identity,policy=undefined){
  const entry=__CompiledHandle.entry(handle);
- if(!entry||entry.identity!==identity)throw Error('compiled value type or owner mismatch');
+ if(!entry||entry.identity!==identity||policy!==undefined&&entry.policy!==policy)throw Error('compiled value type or owner mismatch');
  return entry;
 }
-function __compiledUnwrap(handle,identity){return __compiledEntry(handle,identity).value;}
+function __compiledUnwrap(handle,identity,policy=undefined){return __compiledEntry(handle,identity,policy).value;}
 // Emit the portable schema's framing/scalar events without creating a buffer
 // or exposing private composite nodes. Only this wrapper receives callbacks
 // from the literal writer; host visitors never receive those closures.
@@ -41,7 +43,7 @@ function __compiledValueEvents(sink,limits){
  });
  return {writer,close(){closed=true;}};
 }
-function __compiledReduction(factory,root,reduce,identity){
+function __compiledReduction(factory,root,reduce,identity,policy){
  if(typeof factory!=='function')throw Error('compiled reduction factory');
  const reducers=[],seen=new Set(),nodes=__reductionNodes();
  const prepare=index=>{
@@ -60,14 +62,15 @@ function __compiledReduction(factory,root,reduce,identity){
  };
  prepare(root);Object.freeze(reducers);
  return Object.freeze(function(handle,context,limits=undefined){
-  const value=__compiledUnwrap(handle,identity),budget=createValueCaptureBudget(limits);
+  const value=__compiledUnwrap(handle,identity,policy),budget=createValueCaptureBudget(limits);
   return reduce(value,reducers,budget,0,context);
  });
 }
-function __compiledCodec(schema,capture,read,write,copy,constructorRoot,reductionRoot,reduce,portableFused=false,compactFused=false){
+function __compiledCodec(schema,capture,read,write,copy,constructorRoot,reductionRoot,reduce,portableFused=false,compactFused=false,policy){
  const privateCodec=createCompiledValueCodec(schema,read),publicCodec=privateCodec;
  let fusedCodec;const fused=()=>fusedCodec??=createFusedValueCodec(schema,read);
  const identity=schema.identity;
+ let captureKeys;
  const codec=Object.freeze({
   identity,
   descriptor:publicCodec.descriptor,
@@ -75,23 +78,34 @@ function __compiledCodec(schema,capture,read,write,copy,constructorRoot,reductio
   // An omitted limit reaches the budget as the shared default; a fresh empty
   // object would be merged and validated on every capture.
   capture(value,limits=undefined){
-   return __compiledHandle(identity,capture(value,createValueCaptureBudget(limits),0));
+   return __compiledHandle(identity,capture(value,createValueCaptureBudget(limits),0),false,policy);
   },
-  decode(bytes,limits={}){return __compiledHandle(identity,(portableFused?fused():privateCodec).decode(bytes,limits));},
-  decodeCompact(bytes,limits={}){return __compiledHandle(identity,(compactFused?fused():privateCodec).compact().decode(bytes,limits));},
-  decodeFused(bytes,limits={}){return __compiledHandle(identity,fused().decode(bytes,limits));},
-  decodeCompactFused(bytes,limits={}){return __compiledHandle(identity,fused().compact().decode(bytes,limits));},
-  encode(handle,limits={}){const value=__compiledUnwrap(handle,identity);return publicCodec.encodeWith(writer=>write(writer,value,false),limits);},
-  encodeCompact(handle,limits={}){const value=__compiledUnwrap(handle,identity);return publicCodec.compact().encodeWith(writer=>write(writer,value,true),limits);},
-  materialize(handle,limits=undefined){return copy(__compiledUnwrap(handle,identity),createValueCaptureBudget(limits),0);},
-  builder(limits=undefined){return __valueBuilder(__constructorNodes(),constructorRoot,identity,limits);},
-  reducer(factory){return __compiledReduction(factory,reductionRoot,reduce,identity);},
+  decode(bytes,limits={}){return __compiledHandle(identity,(portableFused?fused():privateCodec).decode(bytes,limits),false,policy);},
+  decodeCompact(bytes,limits={}){return __compiledHandle(identity,(compactFused?fused():privateCodec).compact().decode(bytes,limits),false,policy);},
+  decodeFused(bytes,limits={}){return __compiledHandle(identity,fused().decode(bytes,limits),false,policy);},
+  decodeCompactFused(bytes,limits={}){return __compiledHandle(identity,fused().compact().decode(bytes,limits),false,policy);},
+  encode(handle,limits={}){const value=__compiledUnwrap(handle,identity,policy);return publicCodec.encodeWith(writer=>write(writer,value,false),limits);},
+  encodeCompact(handle,limits={}){const value=__compiledUnwrap(handle,identity,policy);return publicCodec.compact().encodeWith(writer=>write(writer,value,true),limits);},
+  materialize(handle,limits=undefined){return copy(__compiledUnwrap(handle,identity,policy),createValueCaptureBudget(limits),0);},
+  isGuaranteed(handle){return __compiledEntry(handle,identity,policy).guaranteed===true;},
+  // A dataless identity for an already private immutable capture. This does
+  // not establish validity and never exposes its backing value. Aliased result
+  // handles may reuse conversion work without interning primitive values.
+  captureKey(handle,create=true){
+   const value=__compiledEntry(handle,identity,policy).value;
+   if(value===null||typeof value!=='object')return handle;
+   let key=captureKeys?.get(value);
+   if(key===undefined&&create){key=Object.freeze(Object.create(null));(captureKeys??=new WeakMap()).set(value,key);}
+   return key;
+  },
+  builder(limits=undefined){return __valueBuilder(__constructorNodes(),constructorRoot,identity,limits,policy);},
+  reducer(factory){return __compiledReduction(factory,reductionRoot,reduce,identity,policy);},
   visit(handle,sink,limits={}){
-   const value=__compiledUnwrap(handle,identity),events=__compiledValueEvents(sink,limits);
+   const value=__compiledUnwrap(handle,identity,policy),events=__compiledValueEvents(sink,limits);
    try{write(events.writer,value,false);}finally{events.close();}
   },
  });
- __compiledBindings.set(codec,{publicCodec,write,capture});return codec;
+ __compiledBindings.set(codec,{publicCodec,write,capture,policy});return codec;
 }
 
 function __compiledEncodeResult(entry,value,limits,compact){

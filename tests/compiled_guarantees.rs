@@ -136,14 +136,18 @@ export const countGuards=name=>guardCalls.get(__compiledEntries.get(name).precon
  fs::write(root.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import * as m from './program.mjs';
 const codec=m.compiledValues.get.params[0],host={value:7},captured=codec.capture(host);host.value=0;
+assert.equal(codec.isGuaranteed(captured),false);
 const get=h=>m.compiledValues.get.result.materialize(m.callCompiled('get',[h]));
 assert.equal(get(captured),7);assert.equal(m.countGuards('get'),1);
+assert.equal(codec.isGuaranteed(captured),true);
 for(let i=0;i<10;i++)assert.equal(get(captured),7);assert.equal(m.countGuards('get'),1);
 const copied=m.callCompiled('copy',[captured]);assert.equal(m.countGuards('copy'),0);
+assert.equal(codec.isGuaranteed(copied),true);
 const materialized=codec.materialize(copied);materialized.value=0;
 assert.equal(get(copied),7);assert.equal(m.countGuards('get'),1);
 const decoded=codec.decode(codec.encode(captured));assert.equal(get(decoded),7);assert.equal(m.countGuards('get'),2);
 const invalid=codec.capture({value:0});for(let i=0;i<2;i++)assert.throws(()=>get(invalid),/precondition/);assert.equal(m.countGuards('get'),4);
+assert.equal(codec.isGuaranteed(invalid),false);assert.throws(()=>codec.isGuaranteed({guaranteed:true}),/owner mismatch/);
 const g=m.compiledValues.guarded,yes=g.params[1].capture(true),no=g.params[1].capture(false);
 for(let i=0;i<2;i++){assert.throws(()=>m.callCompiled('guarded',[copied,no]),/precondition/);assert.equal(g.result.materialize(m.callCompiled('guarded',[copied,yes])),7);}assert.equal(m.countGuards('guarded'),4);
 assert.throws(()=>get({}),/owner mismatch/);assert.throws(()=>get(g.params[1].capture(true)),/type or owner mismatch/);

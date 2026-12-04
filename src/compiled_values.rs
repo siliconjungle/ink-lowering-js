@@ -2,11 +2,49 @@
 //! existing physical witnesses supply storage choices. No algorithm discovery.
 use super::{descriptor, quote};
 use ink_core::{
-    syntax::{Expr,Program, Type},
+    syntax::{Expr,Function,Program, Type},
     LangResult,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn require_capability(p:&Program,name:&str)->LangResult<()> {
+    let function=p.functions.iter().find(|f|f.name==name).ok_or("immutable compiled value entry")?;
+    let named=p.records.keys().map(|name|Ok((name.clone(),descriptor(&Type::Named(name.clone()),p,&mut BTreeSet::new())?)))
+        .collect::<LangResult<BTreeMap<_,_>>>()?;
+    for ty in function.params.iter().map(|(_,ty)|ty).chain([&function.result]) {
+        if ink_core::local_collections::owned(ty,p) {return Err("immutable library endpoint has no compiled value ABI".into());}
+        let logical=descriptor(ty,p,&mut BTreeSet::new())?;
+        ink_abi::value_wire::Schema::new(logical,named.clone())
+            .map_err(|_|"immutable library endpoint has no compiled value ABI".to_string())?;
+    }
+    Ok(())
+}
+
+fn conjunction_guarantees(guard:Option<&Function>,params:&[(String,Type)],predicates:&[Vec<Expr>])->Vec<bool>{
+    let fallback=vec![false;predicates.len()];
+    let Some(guard)=guard.filter(|guard|guard.params==params)else{return fallback};
+    let mut nodes=16384usize;let mut bytes=1_000_000usize;
+    let mut key=|expression:&Expr|->Option<Vec<u8>>{
+        nodes=nodes.checked_sub(ink_core::analysis::node_count(expression,nodes)?)?;
+        let value=serde_json::to_vec(expression).ok()?;bytes=bytes.checked_sub(value.len())?;Some(value)
+    };
+    let mut pending=vec![&guard.body];let mut conjuncts=BTreeSet::new();let mut visits=0;
+    while let Some(expression)=pending.pop(){
+        visits+=1;if visits>4096{return fallback;}
+        if let Expr::Binary(op,a,b)=expression{if op=="&&"{pending.push(a);pending.push(b);continue;}}
+        let Some(value)=key(expression)else{return fallback};conjuncts.insert(value);
+    }
+    let mut established=vec![];
+    for conditions in predicates{
+        let mut found=!conditions.is_empty();
+        for condition in conditions{
+            let Some(value)=key(condition)else{return fallback};found&=conjuncts.contains(&value);
+        }
+        established.push(found);
+    }
+    established
+}
 
 struct Writers<'a> {
     elisions: &'a BTreeSet<String>,
@@ -134,6 +172,9 @@ pub(super) fn emit(
         functions: BTreeMap::new(),
     };
     let mut roots = BTreeMap::<String, String>::new();
+    // A policy belongs to the actual source type in this checked module, not
+    // a hash supplied at the ABI. Reader variants share that same private key.
+    let mut policies = BTreeMap::<String, String>::new();
     // Exact private declaration literals share syntax only. A factory returns
     // a fresh object lazily, preserving ownership and avoiding a retained pool.
     let mut named_groups = BTreeMap::<String, (String, String)>::new();
@@ -170,10 +211,13 @@ pub(super) fn emit(
                 supported = false;
                 break;
             };
-            let key = schema["identity"]
-                .as_str()
-                .ok_or("private schema identity")?;
-            let key=format!("{key}:{portable}:{compact}");
+            let type_key = serde_json::to_string(ty).map_err(|e|e.to_string())?;
+            let policy = if let Some(policy) = policies.get(&type_key) { policy.clone() } else {
+                let policy = format!("__compiledPolicy{}", policies.len());
+                policies.insert(type_key.clone(),policy.clone());
+                policy
+            };
+            let key=format!("{type_key}:{portable}:{compact}");
             if let Some(name) = roots.get(&key) {
                 codecs.push(name.clone());
                 continue;
@@ -196,7 +240,7 @@ pub(super) fn emit(
             let schema_literal=format!("{{{}}}",schema.as_object().ok_or("compiled schema object")?.iter().map(|(key,value)|{
                 format!("{}:{}",quote(key),if key=="named" {format!("{group}()")}else{value.to_string()})
             }).collect::<Vec<_>>().join(","));
-            definitions.push_str(&format!("let {name}Value;function {name}(){{return {name}Value??=__compiledCodec({schema_literal},{capture_name},{reader},{writer},{copy},{constructor_root},{reduction_root},__reduceValue{reduction_root},{portable},{compact});}}\n"));
+            definitions.push_str(&format!("let {name}Value;function {name}(){{return {name}Value??=__compiledCodec({schema_literal},{capture_name},{reader},{writer},{copy},{constructor_root},{reduction_root},__reduceValue{reduction_root},{portable},{compact},{policy}());}}\n"));
             roots.insert(key, name.clone());
             codecs.push(name);
         }
@@ -211,10 +255,10 @@ pub(super) fn emit(
             if portable||compact {return Err("selected boundary reader has no supported argument schema".into());}
             "null".into()
         };
-        let mut predicates=Vec::new();let mut needs_invariants=Vec::new();
+        let mut predicates=Vec::new();let mut needs_invariants=Vec::new();let mut parameter_predicates=Vec::new();
         for (name,ty) in &f.params {
             let guards=ink_core::contracts::values::predicates(p,ty,Expr::Var(name.clone()))?;
-            needs_invariants.push(!guards.is_empty());predicates.extend(guards);
+            needs_invariants.push(!guards.is_empty());predicates.extend(guards.clone());parameter_predicates.push(guards);
         }
         let expected=predicates.iter().rev().cloned().fold(Expr::Bool(true),|rest,e|Expr::Binary("&&".into(),Box::new(e),Box::new(rest)));
         // Only exact source-derived type guards may consume a handle's checked
@@ -222,16 +266,22 @@ pub(super) fn emit(
         let only_type_guards=!predicates.is_empty()&&p.contracts.precondition_checks.get(&f.name)
             .and_then(|name|p.functions.iter().find(|g|&g.name==name))
             .is_some_and(|guard|guard.params==f.params&&guard.body==expected);
+        // A successful extra guard may establish a type predicate only when
+        // that actual predicate is a required whole conjunction operand. Raw
+        // validators/guard callbacks do not gain facts from their type labels.
+        let guard=p.contracts.precondition_checks.get(&f.name).and_then(|name|p.functions.iter().find(|g|&g.name==name));
+        let establishes=conjunction_guarantees(guard,&f.params,&parameter_predicates);
         let into = if let Type::List(inner)=&f.result {
             let copy=destination.for_type(inner)?;
             let direct=if matches!(inner.as_ref(),Type::Bool|Type::Unit|Type::U32|Type::I32|Type::U64|Type::F32|Type::F64|Type::Int|Type::String){format!("__into{index}")}else{"null".into()};
             format!("{{copy:{copy},direct:{direct}}}")
         }else{"null".into()};
         entries.push(format!(
-            "[{},{{index:{index},params:[{}],result:{result},destination:{into},arguments:{args_read},argumentCodecs:[null,null],boundaryReaders:[{portable},{compact}],onlyTypeGuards:{only_type_guards},needsInvariants:{},precondition:{}}}]",
+            "[{},{{index:{index},params:[{}],result:{result},destination:{into},arguments:{args_read},argumentCodecs:[null,null],boundaryReaders:[{portable},{compact}],onlyTypeGuards:{only_type_guards},needsInvariants:{},establishesInvariants:{},precondition:{}}}]",
             quote(&f.name),
             codecs.join(","),
             serde_json::to_string(&needs_invariants).map_err(|e|e.to_string())?,
+            serde_json::to_string(&establishes).map_err(|e|e.to_string())?,
             p.contracts
                 .precondition_checks
                 .get(&f.name)
@@ -243,6 +293,9 @@ pub(super) fn emit(
     let mut source = capture.source()
         + &read.source()
         + &owned.source();
+    for policy in policies.values() {
+        source += &format!("let {policy}Value;function {policy}(){{return {policy}Value??=Object.freeze({{}});}}\n");
+    }
     // Helper namespaces are symbols, never replacements inside quoted source
     // field/type names or schema literals.
     source += &destination.source();
@@ -267,17 +320,17 @@ function __compiledValidate(entry,owned){
  const established=entry.onlyTypeGuards&&entry.needsInvariants.every((needed,i)=>!needed||owned[i].guaranteed);
  if(entry.precondition!==null&&!established){
   if(__implementations[entry.precondition](...values)!==true)throw Error('contract precondition failed');
-  for(let i=0;i<owned.length;i++)if(entry.needsInvariants[i])owned[i].guaranteed=true;
+  for(let i=0;i<owned.length;i++)if(entry.establishesInvariants[i])owned[i].guaranteed=true;
  }
  return values;
 }
 export function callCompiled(name,args){
  const entry=__compiledEntries.get(name);
  if(!entry||!Array.isArray(args)||args.length!==entry.params.length)throw Error('unsupported compiled call');
- const owned=entry.params.map((codec,i)=>__compiledEntry(args[i],codec().identity)),values=__compiledValidate(entry,owned);
+ const owned=entry.params.map((codec,i)=>__compiledTypedEntry(args[i],codec())),values=__compiledValidate(entry,owned);
  // Checked source outputs satisfy their declared value interfaces. Private
  // handles expose only detached copies and never retain mutable host inputs.
- return __compiledHandle(entry.result().identity,__implementations[entry.index](...values),true);
+ return __compiledResult(entry.result(),__implementations[entry.index](...values));
 }
 
 // Explicit sealed-value partial application. Each token owns a bounded set of
@@ -296,7 +349,7 @@ export function prepareCompiled(name,bindings){
   if(!Array.isArray(binding)||binding.length!==2)throw Error('prepared compiled binding');
   const [index,handle]=binding;
   if(!Number.isInteger(index)||index<0||index>=fixed.length||fixed[index])throw Error('prepared compiled parameter');
-  captured[index]=__compiledEntry(handle,entry.params[index]().identity);fixed[index]=true;
+  captured[index]=__compiledTypedEntry(handle,entry.params[index]());fixed[index]=true;
  }
  const remaining=[];for(let i=0;i<fixed.length;i++)if(!fixed[i])remaining.push(i);
  const factory=__preparedFactories.get(entry.index);
@@ -307,9 +360,9 @@ export function callPreparedCompiled(token,args){
  const prepared=__PreparedToken.entry(token);
  if(!prepared||!Array.isArray(args)||args.length!==prepared.remaining.length)throw Error('invalid prepared compiled call');
  const {entry,captured,remaining,run}=prepared,owned=captured.slice();
- for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledEntry(args[i],entry.params[at]().identity);}
+ for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledTypedEntry(args[i],entry.params[at]());}
  const values=__compiledValidate(entry,owned);
- return __compiledHandle(entry.result().identity,run(...values),true);
+ return __compiledResult(entry.result(),run(...values));
 }
 // The caller owns sufficiently large, disjoint destination storage. This is
 // the trusted Into ABI, not a bounded wire/materialization operation. Private
@@ -319,7 +372,7 @@ export function callPreparedCompiledInto(token,args,destination){
  const prepared=__PreparedToken.entry(token);
  if(!prepared||!prepared.entry.destination||!Array.isArray(args)||args.length!==prepared.remaining.length)throw Error('invalid prepared compiled destination call');
  const {entry,captured,remaining,run}=prepared,owned=captured.slice();
- for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledEntry(args[i],entry.params[at]().identity);}
+ for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledTypedEntry(args[i],entry.params[at]());}
  const values=__compiledValidate(entry,owned),into=entry.destination;
  // Ordinary scalar-list bodies can write the terminal stage directly. A
  // residual body keeps its lexical caches and copies only its final elements.

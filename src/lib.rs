@@ -10,6 +10,8 @@ pub struct Emission {
 }
 mod data_images;
 pub use data_images::{DataEmission, lower_with_data_images};
+mod value_links;
+pub use value_links::{LibraryEmission, LinkInput, lower_library};
 pub mod definition;
 pub mod portable_definition;
 mod state;

@@ -3,7 +3,7 @@
 // All frames and private values remain in this closure; callers receive only
 // an owned opaque handle after one complete, well-typed root is constructed.
 const __constructorPaths=new WeakMap();
-function __valueBuilder(nodes,root,identity,limits){
+function __valueBuilder(nodes,root,identity,limits,policy){
  const budget=createValueCaptureBudget(limits),frames=[];
  let result,targetNode,targetDepth,complete=false,closed=false,failed=false,busy=false;
  const fail=message=>{failed=true;frames.length=0;result=undefined;throw Error(message);};
@@ -147,7 +147,7 @@ function __valueBuilder(nodes,root,identity,limits){
  };
  const finishOperation=()=>{
    if(frames.length||!complete)fail('value builder root is incomplete');
-   closed=true;const handle=__compiledHandle(identity,result);result=undefined;return handle;
+   closed=true;const handle=__compiledHandle(identity,result,false,policy);result=undefined;return handle;
  };
  const api=Object.freeze({
   open(choice){return execute(openOperation,choice);},

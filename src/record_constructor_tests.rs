@@ -32,7 +32,7 @@ for(const api of [old,shared]){
 
 fn emit(source:&str,shared:bool)->Emission{
  let module=CheckedModule::from_source(ink_core::syntax::parse(source).unwrap()).unwrap();
- lower_with_layout_inner(&module,None,&BTreeSet::new(),&[],&[],None,&[],shared).unwrap()
+ lower_with_layout_inner(&module,None,&BTreeSet::new(),&[],&[],None,&[],shared,&BTreeMap::new()).unwrap()
 }
 fn node(files:&[(&str,&str)],script:&str){
  let root=std::env::temp_dir().join(format!("ink-record-constructors-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
