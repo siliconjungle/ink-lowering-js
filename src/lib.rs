@@ -2226,7 +2226,7 @@ fn lower_with_layout_inner(
         }).collect::<Vec<_>>();
         if !has_state && elisions.is_empty() && sum_types.is_empty()
             && !p.contracts.precondition_checks.contains_key(&f.name)
-            && projected.iter().zip(&captures).any(|(ty,capture)| !capture && input_projection::has_nested_record(ty)) {
+            && projected.iter().zip(&captures).any(|(ty,capture)| !capture && input_projection::eligible(ty,native_f32)) {
             let paths=ink_core::input_demand::paths(f,p);
             let mut narrowed=projected.clone();
             for ((ty,demand),capture) in narrowed.iter_mut().zip(&paths).zip(&captures) {

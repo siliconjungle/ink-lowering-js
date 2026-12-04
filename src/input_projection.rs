@@ -28,12 +28,25 @@ pub(super) fn has_nested_record(ty: &Value) -> bool {
     match ty["kind"].as_str() {
         Some("list") => has_nested_record(&ty["element"]),
         Some("record") => ty["fields"].as_array().is_some_and(|fields| {
-            fields
-                .iter()
-                .any(|field| matches!(field["type"]["kind"].as_str(), Some("record" | "list")))
+            fields.iter().any(|field| {
+                field["type"]["kind"] == "record"
+                    || field["type"]["kind"] == "list" && has_record_element(&field["type"])
+            })
         }),
         _ => false,
     }
+}
+
+fn has_record_element(ty: &Value) -> bool {
+    match ty["kind"].as_str() {
+        Some("record") => true,
+        Some("list") => has_record_element(&ty["element"]),
+        _ => false,
+    }
+}
+
+pub(super) fn eligible(ty: &Value, native_f32: bool) -> bool {
+    has_nested_record(ty) && converts(ty, native_f32)
 }
 
 pub(super) fn project(ty: &mut Value, demand: &Demand) {
