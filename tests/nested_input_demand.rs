@@ -47,9 +47,11 @@ reads=0;assert.equal(m.functions.items(row(d)),14);assert.equal(reads,1,'nested 
 // Typed source reads are retained even when their result is unused.
 const throwing=detail();Object.defineProperty(throwing,'weight',{enumerable:true,get(){throw Error('source read');}});
 assert.throws(()=>m.functions.source_read(row(throwing)),/source read/);
+const view=new DataView(new ArrayBuffer(8));
+const rawBits=value=>{if(typeof value==='object')return value.F64Bits;view.setFloat64(0,value,true);return view.getBigUint64(0,true).toString();};
 for(const bits of ['0','9223372036854775808','9221120237041090626','9218868437227405313']){
  const value={F64Bits:bits};const r=row({...detail(),weight:value});
- const expected=m.call('weight',[r]);assert.deepEqual(m.functions.weight(r),expected);
+ const expected=m.functions.weight(r);assert.equal(rawBits(expected),bits,'independent raw IEEE bits');assert.equal(rawBits(m.call('weight',[r])),bits);
  const escaped=m.functions.escaped(r);assert.deepEqual(escaped.weight,expected);assert.notEqual(escaped,r.detail);
 }
 assert.throws(()=>m.functions.checked(row(detail(8))),/contract precondition failed/);
