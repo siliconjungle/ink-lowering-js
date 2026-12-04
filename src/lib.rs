@@ -8,6 +8,8 @@ pub struct Emission {
     pub javascript: String,
     pub manifest: Value,
 }
+mod data_images;
+pub use data_images::{DataEmission, lower_with_data_images};
 pub mod definition;
 pub mod portable_definition;
 mod state;
@@ -311,6 +313,7 @@ impl<'a> TypedEquality<'a> {
     }
 }
 struct Emitter<'a> {
+    data_images: BTreeMap<usize, String>,
     inferred_types: std::cell::RefCell<check::Env>,
     p: &'a Program,
     next: usize,
@@ -626,6 +629,15 @@ impl Emitter<'_> {
         let Type::List(output) = ty else {
             return Err("destination requires list result".into());
         };
+        if let Some(call) = self.data_images.get(&(e as *const Expr as usize)).cloned() {
+            let result = self.bind(&call);
+            let count = self.bind(&format!("{result}.length"));
+            let i = self.fresh();
+            self.line(format!("for(let {i}=0;{i}<{count};{i}++){{"));
+            self.destination_store(destination, &i, &format!("{result}[{i}]"), conversion);
+            self.line("}");
+            return Ok(count);
+        }
         match e {
             Expr::Let(n, annotation, a, b) => {
                 let at = self.infer(a, env, annotation.as_deref())?;
@@ -1208,6 +1220,10 @@ impl Emitter<'_> {
             return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));
         }
         let t = self.infer(e, env, want)?;
+        if let Some(call) = self.data_images.get(&(e as *const Expr as usize)) {
+            if t != Type::List(Box::new(Type::U32)) { return Err("data image carrier mismatch".into()); }
+            return Ok(call.clone());
+        }
         let literal=match e{
             Expr::Num(n)=>match t{Type::U32=>Some((0,*n)),Type::U64=>Some((1,*n)),Type::I32=>Some((2,*n)),Type::F32=>Some((3,*n)),Type::F64=>Some((4,*n)),Type::Int=>Some((5,*n)),_=>None},
             Expr::Float(b)=>Some((6,u64::from(*b))),Expr::Double(b)=>Some((7,*b)),
@@ -2066,7 +2082,7 @@ impl Emitter<'_> {
 /// Emit an ES module. Backend implementation and the JavaScript engine are
 /// trusted; checked source/rewrite evidence does not certify emitted machine code.
 pub fn lower(module: &CheckedModule) -> LangResult<Emission> {
-    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[])
+    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new())
 }
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
     plan.require_source_layout_and_boundary_capabilities(true,true,true)?;
@@ -2075,7 +2091,7 @@ pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emiss
     let elisions=plan.physical().map(|p|p.plan().record_elisions.iter().map(|l|l.record.clone()).collect()).unwrap_or_default();
     let sums=plan.physical().map(|p|p.plan().sum_spines.iter().map(|l|l.sum_type.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let support=plan.maintained().map(|views|representation_program::maintained_support(plan.module(),views,&elisions,&sum_layout::Sums::new(plan.module().program(),&sums)?,plan.protocol().is_some_and(|p|p.plan().inline_maintenance))).transpose()?;
-    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]))?;
+    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]),&BTreeMap::new())?;
     if let Some(physical)=plan.physical(){
         if !physical.plan().dictionary_tables.is_empty(){
             let selected=plan.module().program().states.iter().map(|s|physical.plan().dictionary_tables.binary_search(&s.name).is_ok()).collect::<Vec<_>>();
@@ -2103,7 +2119,7 @@ pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emiss
 /// Emit selected code with the snapshot origin authenticated by the core.
 pub fn lower_selected(selected: &ink_core::optimisation::CheckedSelection) -> LangResult<Emission> {
     let layout = ink_core::snapshot::selected_layout(selected)?;
-    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[])?;
+    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new())?;
     emission.manifest["selection"] =
         serde_json::to_value(selected.evidence()).map_err(|e| e.to_string())?;
     Ok(emission)
@@ -2116,10 +2132,11 @@ fn lower_with_layout(
     boundary_readers:&[ink_core::physical::BoundaryReader],
     protocol:Option<&ink_core::protocol::CheckedProtocol>,
     kernels:&[Option<String>],
+    data_images:&BTreeMap<usize,String>,
 ) -> LangResult<Emission> {
-    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false) {
+    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images) {
         Err(error) if error.starts_with("JavaScript emission budget exceeded") =>
-            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true),
+            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images),
         result => result,
     }
 }
@@ -2132,6 +2149,7 @@ fn lower_with_layout_inner(
     protocol:Option<&ink_core::protocol::CheckedProtocol>,
     kernels:&[Option<String>],
     record_copies:bool,
+    data_images:&BTreeMap<usize,String>,
 ) -> LangResult<Emission> {
     let p = module.program();
     let _declared = DeclaredScope::enter(p);
@@ -2146,6 +2164,7 @@ fn lower_with_layout_inner(
     equality.elisions=elisions.clone();
     equality.sums=sums.clone();
     let mut emitter = Emitter {
+        data_images: data_images.clone(),
         inferred_types: Default::default(),
         p,
         next: 0,
