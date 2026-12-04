@@ -67,7 +67,9 @@ ink-core={{path={q(core)}}}
         rows=[]
         for before,after in zip(pair['baseline']['rows'],pair['candidate']['rows']):
             assert all(before[k]==after[k] for k in ['width','name','size','boundary'])
-            rows.append({**before,**after,'samples':{**before['samples'],**after['samples']},'baseline_iterations':before['iterations'],'candidate_iterations':after['iterations']})
+            samples={'baseline':before['samples']['baseline'],'candidate':after['samples']['candidate']}
+            assert all(len(values)==7 for values in samples.values()),'missing raw acquisition rounds'
+            rows.append({**before,**after,'samples':samples,'baseline_iterations':before['iterations'],'candidate_iterations':after['iterations']})
         runs.append(dict(ordinal=process,rows=rows,artifacts=pair['baseline']['artifacts']+pair['candidate']['artifacts'],
             consumed={variant:row['consumed'] for variant,row in pair.items()},separate_variant_processes=True))
         print(f'completed independent process pair {process+1}/{a.processes}',flush=True)

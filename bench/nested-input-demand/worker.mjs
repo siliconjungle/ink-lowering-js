@@ -45,7 +45,7 @@ for(const width of [2,8,32]){
     const consume=result=>{if(Array.isArray(result)||ArrayBuffer.isView(result)){let total=0;for(const value of result)total+=value;consumed=(consumed+total)%4294967296;}else if(typeof result==='number')consumed=(consumed+result)%4294967296;else for(const value of Object.values(result))consumed=(consumed+value)%4294967296;};
     let iterations=1;
     for(;;){const start=performance.now();for(let i=0;i<iterations;i++)consume(calls[variants[0]]());if(performance.now()-start>=6||iterations>=8192)break;iterations*=2;}
-    const samples={baseline:[],candidate:[]};
+    const samples=Object.fromEntries(variants.map(variant=>[variant,[]]));
     for(let round=0;round<7;round++){
      for(const variant of selectedVariant?variants:(round+ordinal)%2?['candidate','baseline']:['baseline','candidate']){
       const start=performance.now();for(let i=0;i<iterations;i++)consume(calls[variant]());
