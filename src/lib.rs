@@ -2088,7 +2088,7 @@ pub fn lower(module: &CheckedModule) -> LangResult<Emission> {
 }
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
     plan.require_source_layout_and_boundary_capabilities(true,true,true)?;
-    plan.require_source_storage_capabilities(true,true,true)?;
+    plan.require_source_storage_capabilities_with_relations(true,true,true,true)?;
     let layout=ink_core::snapshot::layout(plan.original().program())?;
     let elisions=plan.physical().map(|p|p.plan().record_elisions.iter().map(|l|l.record.clone()).collect()).unwrap_or_default();
     let sums=plan.physical().map(|p|p.plan().sum_spines.iter().map(|l|l.sum_type.clone()).collect::<Vec<_>>()).unwrap_or_default();
@@ -2115,6 +2115,7 @@ pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emiss
         emission.javascript=emission.javascript.replace("__createState(__stateMetadata,__actions,__stateInputCaptures,[],__densePrefixes)","__createState(__stateMetadata,__actions,__stateInputCaptures,__compiledMaintained,__densePrefixes)");
         emission.manifest["maintained"]=json!({"source":views.package().input_core_sha256,"keeps":views.package().views.iter().map(|v|&v.keep).collect::<Vec<_>>(),"knowledge_snapshot":views.package().knowledge.snapshot.root});
     }
+    if let Some(r)=plan.relations(){relational::install(plan.module(),r,&mut emission.javascript)?;emission.manifest["relational_indexes"]=json!({"source":r.package().input_core_sha256,"joins":r.package().joins.iter().map(|j|&j.name).collect::<Vec<_>>()});}
     emission.manifest["compiled_plan"]=json!({"source":plan.original().identity()?,"plan":ink_core::planning::identity(plan.package())?});
     Ok(emission)
 }
@@ -2713,3 +2714,5 @@ fn record_shapes(p: &Program, elisions: &BTreeSet<String>, inputs: &[Value]) -> 
         .collect::<LangResult<Vec<_>>>()?;
     Ok(format!("const __recordShapes=new Map([{}]);\n", entries.join(",\n")))
 }
+
+mod relational;
