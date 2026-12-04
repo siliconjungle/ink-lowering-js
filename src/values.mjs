@@ -208,16 +208,16 @@ function __representationRaw(type, output, capture, keep) {
         return output?(value,context)=>({[field.name]:child(value,context)}):(value,context)=>child(value[field.name],context);
       }
       const fields = type.fields.map(field => [field.name, __representation(field.type, output,capture,keep)]);
-      if(fields.every(([,convert]) => convert === __identity)) return __identity;
+      if(type.input_snapshot!==true&&fields.every(([,convert]) => convert === __identity)) return __identity;
       // A shape the compiler wrote a literal converter for uses it; the result
       // has the same own properties, defined in the same order.
-      const shaped = typeof __recordShapes==='undefined' ? undefined : __recordShapes.get(JSON.stringify(type.fields.map(field => field.name)));
+      const shaped = typeof __recordShapes==='undefined' ? undefined : __recordShapes.get(JSON.stringify(type.fields.map(field => field.name))+(type.input_shape===true?'|projected':''));
       if(shaped){
         const converters=fields.map(([,convert]) => convert);
         if(keep&&typeof __nativeF32!=='undefined'&&__nativeF32){
           // 'f' a native F32 field, '-' a field that needs no conversion.
           const mask=type.fields.map((field,i) => field.type.kind==='f32' ? 'f' : converters[i]===__identity ? '-' : 'x').join('');
-          const tested=mask.includes('f')&&!mask.includes('x') ? __recordShapes.get(JSON.stringify(type.fields.map(field => field.name))+'|'+mask) : undefined;
+          const tested=mask.includes('f')&&!mask.includes('x') ? __recordShapes.get(JSON.stringify(type.fields.map(field => field.name))+(type.input_shape===true?'|projected':'')+'|'+mask) : undefined;
           if(tested) return tested(converters);
         }
         return shaped(converters,keep);

@@ -20,6 +20,7 @@ mod owned_values;
 mod wire_values;
 mod compiled_values;
 mod call_boundaries;
+mod input_projection;
 mod constructors;
 mod value_capture;
 mod value_reduce;
@@ -2175,6 +2176,8 @@ fn lower_with_layout_inner(
     let mut javascript = String::new();
     let mut functions = vec![];
     let mut input_types = vec![];
+    let mut nested_inputs = false;
+    let mut input_origins = input_projection::Origins::default();
     for (i, f) in p.functions.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
@@ -2189,7 +2192,7 @@ fn lower_with_layout_inner(
         // Contract predicates execute at the public boundary and therefore keep
         // full inputs as well. Exported logical type metadata never narrows.
         let demand = ink_core::input_demand::fields(f,p);
-        let projected = params.iter().zip(&demand).map(|(param,fields)| {
+        let mut projected = params.iter().zip(&demand).map(|(param,fields)| {
             let mut ty=param["type"].clone();
             if !p.contracts.precondition_checks.contains_key(&f.name) {
                 if let Some(fields)=fields {
@@ -2221,6 +2224,19 @@ fn lower_with_layout_inner(
                     .is_some_and(|(function,used)|used.contains(&function.params[i].0))
             } else { fields.is_none() }
         }).collect::<Vec<_>>();
+        if !has_state && elisions.is_empty() && sum_types.is_empty()
+            && !p.contracts.precondition_checks.contains_key(&f.name)
+            && projected.iter().zip(&captures).any(|(ty,capture)| !capture && input_projection::has_nested_record(ty)) {
+            let paths=ink_core::input_demand::paths(f,p);
+            let mut narrowed=projected.clone();
+            for ((ty,demand),capture) in narrowed.iter_mut().zip(&paths).zip(&captures) {
+                if !capture {input_projection::project(ty,demand);}
+            }
+            if let Some(types)=input_projection::preserve(&projected,&narrowed,&captures,native_f32,&mut input_origins) {
+                nested_inputs |= types!=projected;
+                projected=types;
+            }
+        }
         input_types.push(json!({"types":projected,"capture":captures}));
         let mut env = Env::new();
         let mut vars = vec![];
@@ -2356,6 +2372,10 @@ fn lower_with_layout_inner(
             helpers.push_str(source);
         }
     }
+    if !nested_inputs {
+        helpers=helpers.replacen("type.input_snapshot!==true&&","",1)
+            .replace("+(type.input_shape===true?'|projected':'')","");
+    }
     if uses("__ink_") || module.semantics()==ink_core::core::PRIMITIVE_SEMANTICS {helpers.push_str(include_str!("primitives.mjs"));}
     let temporary = include_str!("temporary.mjs");
     if [
@@ -2393,7 +2413,7 @@ fn lower_with_layout_inner(
     if has_state || uses("__word(") || uses("__rot") {
         helpers.push_str(include_str!("word.mjs"));
     }
-    let shapes = if helpers.contains("function __representationRaw") { record_shapes(p, elisions)? } else { String::new() };
+    let shapes = if helpers.contains("function __representationRaw") { record_shapes(p, elisions,if nested_inputs {&input_types}else{&[]})? } else { String::new() };
     javascript = emitter.equality.sums.source()+&format!("const __recordElisions=new Set({});\nconst __nativeF32={native_f32};\n",serde_json::to_string(elisions).map_err(|e|e.to_string())?) + &shapes + &helpers + &javascript;
     let named = p
         .records
@@ -2594,15 +2614,35 @@ pub mod tasks;
 /// same own properties in the same order through ordinary property accesses.
 /// Shapes are keyed by their field names, so a record the table does not hold
 /// simply keeps the generic converter.
-fn record_shapes(p: &Program, elisions: &BTreeSet<String>) -> LangResult<String> {
+fn record_shapes(p: &Program, elisions: &BTreeSet<String>, inputs: &[Value]) -> LangResult<String> {
     let quote = |name: &str| serde_json::to_string(name).map_err(|e| e.to_string());
     let mut shapes = BTreeMap::new();
-    for (record, fields) in &p.records {
+    let mut candidates=p.records.iter().map(|(name,fields)|(name.as_str(),std::borrow::Cow::Borrowed(fields.as_slice()),false)).collect::<Vec<_>>();
+    // A projected schema needs its own literal converter, otherwise a tiny
+    // requested subset regresses to the generic field walk. These are private
+    // conversion shapes of the same declared record, not new source layouts.
+    let mut pending=inputs.iter().flat_map(|input|input["types"].as_array().into_iter().flatten()).take(8192).collect::<Vec<_>>();
+    let mut work=8192usize;
+    let mut extra=0;
+    while let Some(ty)=pending.pop() {
+        if work==0 || extra>=128 {break;}work-=1;
+        if ty["kind"]=="list" {pending.push(&ty["element"]);}
+        if ty["kind"]!="record" {continue;}
+        let Some(fields)=ty["fields"].as_array()else{continue;};
+        pending.extend(fields.iter().map(|field|&field["type"]));
+        if ty["input_shape"]!=true {continue;}
+        let Some(name)=ty["name"].as_str()else{continue;};
+        let Some(original)=p.records.get(name)else{continue;};
+        let selected=original.iter().filter(|(name,_)|fields.iter().any(|field|field["name"].as_str()==Some(name))).cloned().collect::<Vec<_>>();
+        candidates.push((name,std::borrow::Cow::Owned(selected),true));extra+=1;
+    }
+    for (record, fields, projected) in candidates {
         if elisions.contains(record) || fields.is_empty() || fields.len() > 64 {
             continue;
         }
         let names = fields.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
-        let key = serde_json::to_string(&names).map_err(|e| e.to_string())?;
+        let mut key = serde_json::to_string(&names).map_err(|e| e.to_string())?;
+        if projected {key.push_str("|projected");}
         let mut locals = String::new();
         let mut body = String::new();
         let mut reads = String::new();
