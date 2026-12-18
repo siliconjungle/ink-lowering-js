@@ -180,6 +180,7 @@ pub(super) fn emit(
     let mut named_groups = BTreeMap::<String, (String, String)>::new();
     let mut definitions = String::new();
     let mut entries = vec![];
+    let mut small_direct_destination = false;
     let mut schemas: Vec<(&Type, Option<Value>)> = vec![];
     for (index, f) in p.functions.iter().enumerate() {
         if ink_core::local_collections::owned(&f.result, p)
@@ -273,7 +274,10 @@ pub(super) fn emit(
         let establishes=conjunction_guarantees(guard,&f.params,&parameter_predicates);
         let into = if let Type::List(inner)=&f.result {
             let copy=destination.for_type(inner)?;
-            let direct=if matches!(inner.as_ref(),Type::Bool|Type::Unit|Type::U32|Type::I32|Type::U64|Type::F32|Type::F64|Type::Int|Type::String){format!("__into{index}")}else{"null".into()};
+            let direct=if matches!(inner.as_ref(),Type::Bool|Type::Unit|Type::U32|Type::I32|Type::U64|Type::F32|Type::F64|Type::Int|Type::String){
+                small_direct_destination |= f.params.len() <= 4 && guard.is_none();
+                format!("__into{index}")
+            }else{"null".into()};
             format!("{{copy:{copy},direct:{direct}}}")
         }else{"null".into()};
         entries.push(format!(
@@ -371,7 +375,32 @@ const __destinationBudget=Object.freeze({remaining:Infinity,enter(){},text(){}})
 export function callPreparedCompiledInto(token,args,destination){
  const prepared=__PreparedToken.entry(token);
  if(!prepared||!prepared.entry.destination||!Array.isArray(args)||args.length!==prepared.remaining.length)throw Error('invalid prepared compiled destination call');
- const {entry,captured,remaining,run}=prepared,owned=captured.slice();
+"#;
+    // Keep modules without eligible signatures unchanged. All per-invocation
+    // eligibility checks remain necessary for modules with mixed signatures.
+    if small_direct_destination {
+        source += r#" {
+  const {entry,captured,remaining,run}=prepared,into=entry.destination;
+  // A direct, unguarded destination already has all the information it
+  // needs in the sealed entries. Read dynamic slots once in source order.
+  // No transient arrays, shared scratch or cached host argument containers.
+  const nparams=captured.length;
+  if(nparams<=4&&entry.precondition===null&&into.direct&&run===__implementations[entry.index]){
+   if(nparams===0)return into.direct(destination);
+   let next=0;
+   const a0=(next<remaining.length&&remaining[next]===0?__compiledTypedEntry(args[next++],entry.params[0]()):captured[0]).value;
+   if(nparams===1)return into.direct(a0,destination);
+   const a1=(next<remaining.length&&remaining[next]===1?__compiledTypedEntry(args[next++],entry.params[1]()):captured[1]).value;
+   if(nparams===2)return into.direct(a0,a1,destination);
+   const a2=(next<remaining.length&&remaining[next]===2?__compiledTypedEntry(args[next++],entry.params[2]()):captured[2]).value;
+   if(nparams===3)return into.direct(a0,a1,a2,destination);
+   const a3=(next<remaining.length&&remaining[next]===3?__compiledTypedEntry(args[next],entry.params[3]()):captured[3]).value;
+   return into.direct(a0,a1,a2,a3,destination);
+  }
+ }
+"#;
+    }
+    source += r#" const {entry,captured,remaining,run}=prepared,owned=captured.slice();
  for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledTypedEntry(args[i],entry.params[at]());}
  const values=__compiledValidate(entry,owned),into=entry.destination;
  // Ordinary scalar-list bodies can write the terminal stage directly. A

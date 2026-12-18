@@ -3,6 +3,64 @@ use serde_json::json;
 use std::{fs, process::Command};
 
 #[test]
+fn prepared_destinations_read_every_binding_mask_once_and_allow_reentry() {
+    let source = r#"module prepared_slots;
+fn p0()->List<u32>{return [123];}
+fn p1(x:u32)->List<u32>{return [x];}
+fn p2(x:u32,y:u32)->List<u32>{return [x,y];}
+fn p3(x:u32,y:u32,z:u32)->List<u32>{return [x,y,z];}
+fn p4(x:u32,y:u32,z:u32,w:u32)->List<u32>{return [x,y,z,w];}
+fn p5(x:u32,y:u32,z:u32,w:u32,v:u32)->List<u32>{return [x,y,z,w,v];}
+spec fn checked(x:u32,y:u32)->List<u32> requires x<y; ensures true;
+implementation check_body for checked{return [x,y];}
+"#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let mut cases = Vec::new();
+    for arity in 0..=5 {
+        let name = format!("p{arity}");
+        let args = vec![u32::MAX, 0, 7, 998, 58329];
+        let values = args[..arity]
+            .iter()
+            .map(|v| {
+                eval::Value::from_program_json(
+                    &json!(v),
+                    &ink_core::core::Type::U32,
+                    module.program(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let expected = eval::call_checked(&module, &name, values, &mut 100_000)
+            .unwrap()
+            .json();
+        cases.push(json!({"name":name,"args":args[..arity],"expected":expected}));
+    }
+    let dir = std::env::temp_dir().join(format!("ink-prepared-slots-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("program.mjs"),
+        ink_lowering_js::lower(&module).unwrap().javascript,
+    )
+    .unwrap();
+    fs::write(dir.join("cases.json"), serde_json::to_vec(&cases).unwrap()).unwrap();
+    fs::write(
+        dir.join("run.mjs"),
+        include_str!("fixtures/prepared_slots.mjs"),
+    )
+    .unwrap();
+    let result = Command::new("node")
+        .arg(dir.join("run.mjs"))
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
 fn fixed_boundaries_and_prepared_destinations_preserve_exact_values_and_private_ownership() {
     let base = r#"module boundaries;
 record Row{value:f32,items:List<f32>,}
