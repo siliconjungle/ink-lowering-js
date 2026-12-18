@@ -94,3 +94,41 @@ console.log(`${cases.length} binary64 alias/snapshot cases; checked/trusted/comp
     println!("{}", String::from_utf8_lossy(&result.stdout));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn consecutive_shadowing_reads_the_preceding_value_once() {
+    let mut source = String::from("module Bind; fn sequence(x:u32,pick:Bool)->u32{");
+    for i in 1..=28 {
+        source.push_str(&format!("let x:u32=choose(pick,x+{i},x-{i});"));
+    }
+    source.push_str("return x;}");
+    let module = CheckedModule::from_source(parse(&source).unwrap()).unwrap();
+    let mut cases = Vec::new();
+    for x in [0, 1, 0x80000000, u32::MAX] {
+        for pick in [true, false] {
+            let args = vec![eval::Value::U32(x), eval::Value::Bool(pick)];
+            let expected = eval::call(module.program(), "sequence", args, &mut 10000).unwrap();
+            cases.push(json!({"x":x,"pick":pick,"expected":expected.json()}));
+        }
+    }
+    let root = std::env::temp_dir().join(format!("ink-sequential-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("program.mjs"), ink_lowering_js::lower(&module).unwrap().javascript).unwrap();
+    fs::write(root.join("cases.json"), serde_json::to_vec(&cases).unwrap()).unwrap();
+    fs::write(root.join("test.mjs"), r#"
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as m from './program.mjs';
+for(const {x,pick,expected} of JSON.parse(fs.readFileSync(new URL('cases.json',import.meta.url)))) {
+  assert.equal(m.call("sequence",[x,pick]),expected);
+  assert.equal(m.functions.sequence(x,pick),expected);
+  const converter=m.compiledValues.sequence;
+  const token=m.prepareCompiled("sequence",[[1,converter.params[1].capture(pick)]]);
+  const reply=m.callPreparedCompiled(token,[converter.params[0].capture(x)]);
+  assert.equal(converter.result.materialize(reply),expected);
+}
+"#).unwrap();
+    let result=Command::new("node").arg(root.join("test.mjs")).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    fs::remove_dir_all(root).unwrap();
+}

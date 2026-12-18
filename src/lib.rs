@@ -1298,30 +1298,48 @@ impl Emitter<'_> {
                     self.arithmetic("-", zero(&t), &value, &t)
                 }
             }
-            Expr::Let(n, annotation, a, b) => {
-                let at = self.infer(a, env, annotation.as_deref())?;
-                // Renaming a split loop state keeps it split.
-                let aliased = match a.as_ref() {
-                    Expr::Var(m) => env.get(m).map(|(v, _)| v.clone()).filter(|v| self.split.contains_key(v)),
-                    _ => None,
-                };
-                let native_number = !self.native_f32 && at == Type::F32
-                    && self.float_operand(a, env) && self.float_consumer(b, n);
-                let value = if native_number {
-                    let value = self.float_number(a, env)?;
-                    let value = self.bind(&value);
-                    self.bit_f32_numbers.insert(value.clone());
-                    value
-                } else { match aliased {
-                    Some(v) => v,
-                    None => {
-                        let value = self.expr(a, env, Some(&at))?;
-                        self.lexical_value(&value, &at)
-                    }
-                }};
+            Expr::Let(..) => {
+                // Consecutive outer bindings emit sequential statements. They
+                // share one emitter frame, with one charge per source node.
+                // Initializers still use ordinary depth, type and carrier
+                // handling. Preserve nested and optional helper budgets.
                 let mut local = env.clone();
-                local.insert(n.clone(), (value, at));
-                self.expr(b, &local, Some(&t))?
+                let mut rest = e;
+                while let Expr::Let(n, annotation, a, b) = rest {
+                    if !std::ptr::eq(rest, e) {
+                        if self.depth != 1 || self.inline_depth != 0
+                            || self.data_images.contains_key(&(rest as *const Expr as usize)) {
+                            break;
+                        }
+                        self.budget = self.budget.checked_sub(1).ok_or_else(|| {
+                            format!("JavaScript emission budget exceeded at {}", self.diagnostic_context)
+                        })?;
+                    }
+                    let env = &local;
+                    let at = self.infer(a, env, annotation.as_deref())?;
+                    // Renaming a split loop state keeps it split.
+                    let aliased = match a.as_ref() {
+                        Expr::Var(m) => env.get(m).map(|(v, _)| v.clone()).filter(|v| self.split.contains_key(v)),
+                        _ => None,
+                    };
+                    let native_number = !self.native_f32 && at == Type::F32
+                        && self.float_operand(a, env) && self.float_consumer(b, n);
+                    let value = if native_number {
+                        let value = self.float_number(a, env)?;
+                        let value = self.bind(&value);
+                        self.bit_f32_numbers.insert(value.clone());
+                        value
+                    } else { match aliased {
+                        Some(v) => v,
+                        None => {
+                            let value = self.expr(a, env, Some(&at))?;
+                            self.lexical_value(&value, &at)
+                        }
+                    }};
+                    local.insert(n.clone(), (value, at));
+                    rest = b;
+                }
+                self.expr(rest, &local, Some(&t))?
             }
             Expr::Record(n, fields) if self.equality.elisions.contains(n) => {
                 self.expr(&fields[0].1,env,Some(&self.p.records[n][0].1))?
