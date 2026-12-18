@@ -5,19 +5,28 @@ use std::{fs, process::Command};
 #[test]
 fn prepared_destinations_read_every_binding_mask_once_and_allow_reentry() {
     let source = r#"module prepared_slots;
+record Bundle{items:List<u32>,}
 fn p0()->List<u32>{return [123];}
 fn p1(x:u32)->List<u32>{return [x];}
 fn p2(x:u32,y:u32)->List<u32>{return [x,y];}
 fn p3(x:u32,y:u32,z:u32)->List<u32>{return [x,y,z];}
 fn p4(x:u32,y:u32,z:u32,w:u32)->List<u32>{return [x,y,z,w];}
 fn p5(x:u32,y:u32,z:u32,w:u32,v:u32)->List<u32>{return [x,y,z,w,v];}
+fn r0()->List<Bundle>{return [Bundle{items:[123]}];}
+fn r1(x:u32)->List<Bundle>{return [Bundle{items:[x]}];}
+fn r2(x:u32,y:u32)->List<Bundle>{return [Bundle{items:[x,y]}];}
+fn r3(x:u32,y:u32,z:u32)->List<Bundle>{return [Bundle{items:[x,y,z]}];}
+fn r4(x:u32,y:u32,z:u32,w:u32)->List<Bundle>{return [Bundle{items:[x,y,z,w]}];}
+fn r5(x:u32,y:u32,z:u32,w:u32,v:u32)->List<Bundle>{return [Bundle{items:[x,y,z,w,v]}];}
+fn echo(xs:List<Bundle>)->List<Bundle>{return xs;}
 spec fn checked(x:u32,y:u32)->List<u32> requires x<y; ensures true;
 implementation check_body for checked{return [x,y];}
+spec fn checked_rows(x:u32,y:u32)->List<Bundle> requires x<y; ensures true;
+implementation rows_body for checked_rows{return [Bundle{items:[x,y]}];}
 "#;
     let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
     let mut cases = Vec::new();
     for arity in 0..=5 {
-        let name = format!("p{arity}");
         let args = vec![u32::MAX, 0, 7, 998, 58329];
         let values = args[..arity]
             .iter()
@@ -29,11 +38,14 @@ implementation check_body for checked{return [x,y];}
                 )
                 .unwrap()
             })
-            .collect();
-        let expected = eval::call_checked(&module, &name, values, &mut 100_000)
-            .unwrap()
-            .json();
-        cases.push(json!({"name":name,"args":args[..arity],"expected":expected}));
+            .collect::<Vec<_>>();
+        for prefix in ["p", "r"] {
+            let name = format!("{prefix}{arity}");
+            let expected = eval::call_checked(&module, &name, values.clone(), &mut 100_000)
+                .unwrap()
+                .json();
+            cases.push(json!({"name":name,"args":args[..arity],"expected":expected}));
+        }
     }
     let dir = std::env::temp_dir().join(format!("ink-prepared-slots-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -58,6 +70,27 @@ implementation check_body for checked{return [x,y];}
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+}
+
+#[test]
+fn prepared_record_copy_is_shared_and_only_emitted_for_eligible_signatures() {
+    let scalar = "fn scalar(x:u32)->List<u32>{return [x];}";
+    let large = "fn large(a:u32,b:u32,c:u32,d:u32,e:u32)->List<Row>{return [Row{id:e}];}";
+    let guarded = "spec fn checked(x:u32)->List<Row> requires x>0;ensures true;
+        implementation checked_body for checked{return [Row{id:x}];}";
+    let record = "fn record_list(x:u32)->List<Row>{return [Row{id:x}];}";
+    let nested = "fn nested(x:u32)->List<List<u32>>{return [[x]];}";
+    for (body, helpers) in [
+        (scalar.to_owned(), 0),
+        (format!("{large}{guarded}"), 0),
+        (record.to_owned(), 1),
+        (format!("{scalar}{record}{nested}{guarded}{large}"), 1),
+    ] {
+        let source = format!("module eligibility;record Row{{id:u32,}}{body}");
+        let module = CheckedModule::from_source(parse(&source).unwrap()).unwrap();
+        let js = ink_lowering_js::lower(&module).unwrap().javascript;
+        assert_eq!(js.matches("function __copyPreparedList(").count(), helpers);
+    }
 }
 
 #[test]

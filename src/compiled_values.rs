@@ -180,7 +180,8 @@ pub(super) fn emit(
     let mut named_groups = BTreeMap::<String, (String, String)>::new();
     let mut definitions = String::new();
     let mut entries = vec![];
-    let mut small_direct_destination = false;
+    let mut small_destination = false;
+    let mut small_structured = false;
     let mut schemas: Vec<(&Type, Option<Value>)> = vec![];
     for (index, f) in p.functions.iter().enumerate() {
         if ink_core::local_collections::owned(&f.result, p)
@@ -274,10 +275,14 @@ pub(super) fn emit(
         let establishes=conjunction_guarantees(guard,&f.params,&parameter_predicates);
         let into = if let Type::List(inner)=&f.result {
             let copy=destination.for_type(inner)?;
+            let small = f.params.len() <= PREPARED_SLOTS.len() && guard.is_none();
+            small_destination |= small;
             let direct=if matches!(inner.as_ref(),Type::Bool|Type::Unit|Type::U32|Type::I32|Type::U64|Type::F32|Type::F64|Type::Int|Type::String){
-                small_direct_destination |= f.params.len() <= 4 && guard.is_none();
                 format!("__into{index}")
-            }else{"null".into()};
+            } else {
+                small_structured |= small;
+                "null".into()
+            };
             format!("{{copy:{copy},direct:{direct}}}")
         }else{"null".into()};
         entries.push(format!(
@@ -378,27 +383,8 @@ export function callPreparedCompiledInto(token,args,destination){
 "#;
     // Keep modules without eligible signatures unchanged. All per-invocation
     // eligibility checks remain necessary for modules with mixed signatures.
-    if small_direct_destination {
-        source += r#" {
-  const {entry,captured,remaining,run}=prepared,into=entry.destination;
-  // A direct, unguarded destination already has all the information it
-  // needs in the sealed entries. Read dynamic slots once in source order.
-  // No transient arrays, shared scratch or cached host argument containers.
-  const nparams=captured.length;
-  if(nparams<=4&&entry.precondition===null&&into.direct&&run===__implementations[entry.index]){
-   if(nparams===0)return into.direct(destination);
-   let next=0;
-   const a0=(next<remaining.length&&remaining[next]===0?__compiledTypedEntry(args[next++],entry.params[0]()):captured[0]).value;
-   if(nparams===1)return into.direct(a0,destination);
-   const a1=(next<remaining.length&&remaining[next]===1?__compiledTypedEntry(args[next++],entry.params[1]()):captured[1]).value;
-   if(nparams===2)return into.direct(a0,a1,destination);
-   const a2=(next<remaining.length&&remaining[next]===2?__compiledTypedEntry(args[next++],entry.params[2]()):captured[2]).value;
-   if(nparams===3)return into.direct(a0,a1,a2,destination);
-   const a3=(next<remaining.length&&remaining[next]===3?__compiledTypedEntry(args[next],entry.params[3]()):captured[3]).value;
-   return into.direct(a0,a1,a2,a3,destination);
-  }
- }
-"#;
+    if small_destination {
+        emit_small_destination(&mut source, small_structured);
     }
     source += r#" const {entry,captured,remaining,run}=prepared,owned=captured.slice();
  for(let i=0;i<remaining.length;i++){const at=remaining[i];owned[at]=__compiledTypedEntry(args[i],entry.params[at]());}
@@ -406,10 +392,75 @@ export function callPreparedCompiledInto(token,args,destination){
  // Ordinary scalar-list bodies can write the terminal stage directly. A
  // residual body keeps its lexical caches and copies only its final elements.
  if(into.direct&&run===__implementations[entry.index])return into.direct(...values,destination);
- const result=run(...values),n=result.length;
- for(let i=0;i<n;i++)destination[i]=into.copy(result[i],__destinationBudget,0);
+"#;
+    if small_structured {
+        source += r#" return __copyPreparedList(run(...values),into,destination);
+}
+function __copyPreparedList(result,into,destination){
+ const n=result.length;
+"#;
+    } else {
+        source += " const result=run(...values),n=result.length;\n";
+    }
+    source += r#" for(let i=0;i<n;i++)destination[i]=into.copy(result[i],__destinationBudget,0);
  return n;
 }
 "#;
     Ok(source)
+}
+
+// Fixed upper bound on emitted adapter code per module. Each changing
+// parameter consumes the next handle exactly once. Stop at the actual arity
+// so that no getter or codec for a later parameter runs.
+const PREPARED_SLOTS: [&str; 4] = ["a0", "a1", "a2", "a3"];
+
+fn emit_small_destination(source: &mut String, structured: bool) {
+    use std::fmt::Write;
+
+    *source += " {\n  const {entry,captured,remaining,run}=prepared,into=entry.destination;\n";
+    // Keep the scalar-only adapter unchanged. Small structured lists share
+    // its argument handling, never the scalar terminal writer.
+    let direct_guard = if structured {
+        *source += r#"  // Read dynamic slots once, in order. Only the argument vectors are
+  // elided here. Structured results still need full detachment.
+"#;
+        ""
+    } else {
+        *source += r#"  // A direct, unguarded destination already has all the information it
+  // needs in the sealed entries. Read dynamic slots once in source order.
+  // No transient arrays, shared scratch or cached host argument containers.
+"#;
+        "into.direct&&"
+    };
+    let limit = PREPARED_SLOTS.len();
+    *source += "  const nparams=captured.length;\n";
+    writeln!(source, "  if(nparams<={limit}&&entry.precondition===null&&{direct_guard}run===__implementations[entry.index]){{").unwrap();
+    for n in 0..=limit {
+        if n == 1 {
+            *source += "   let next=0;\n";
+        }
+        if n > 0 {
+            let i = n - 1;
+            let slot = PREPARED_SLOTS[i];
+            let next = if n == limit { "next" } else { "next++" };
+            writeln!(source, "   const {slot}=(next<remaining.length&&remaining[next]==={i}?__compiledTypedEntry(args[{next}],entry.params[{i}]()):captured[{i}]).value;").unwrap();
+        }
+        *source += "   ";
+        if n < limit {
+            write!(source, "if(nparams==={n})").unwrap();
+        }
+        let args = PREPARED_SLOTS[..n].join(",");
+        let comma = if n == 0 { "" } else { "," };
+        let direct = format!("into.direct({args}{comma}destination)");
+        if structured {
+            writeln!(
+                source,
+                "return into.direct?{direct}:__copyPreparedList(run({args}),into,destination);"
+            )
+            .unwrap();
+        } else {
+            writeln!(source, "return {direct};").unwrap();
+        }
+    }
+    *source += "  }\n }\n";
 }
