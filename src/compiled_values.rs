@@ -8,6 +8,33 @@ use ink_core::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The named records `root` can reach, by reference from any nested value.
+/// A wire schema keeps only the records it visits, which is a subset of
+/// these, so this gives it the same result without copying every record in
+/// the program for each signature type.
+fn reachable_records(root:&Value,named:&BTreeMap<String,Value>)->BTreeMap<String,Value> {
+    let mut found=BTreeMap::new();
+    let mut pending=vec![root];
+    while let Some(value)=pending.pop() {
+        match value {
+            Value::Array(items)=>pending.extend(items),
+            Value::Object(fields)=>{
+                if fields.get("kind").and_then(Value::as_str)==Some("ref") {
+                    if let Some((key,record))=fields.get("name").and_then(Value::as_str).and_then(|name|named.get_key_value(name)) {
+                        if !found.contains_key(key) {
+                            found.insert(key.clone(),record.clone());
+                            pending.push(record);
+                        }
+                    }
+                }
+                pending.extend(fields.values());
+            }
+            _=>{}
+        }
+    }
+    found
+}
+
 pub(super) fn require_capability(p:&Program,name:&str)->LangResult<()> {
     let function=p.functions.iter().find(|f|f.name==name).ok_or("immutable compiled value entry")?;
     let named=p.records.keys().map(|name|Ok((name.clone(),descriptor(&Type::Named(name.clone()),p,&mut BTreeSet::new())?)))
@@ -15,7 +42,8 @@ pub(super) fn require_capability(p:&Program,name:&str)->LangResult<()> {
     for ty in function.params.iter().map(|(_,ty)|ty).chain([&function.result]) {
         if ink_core::local_collections::owned(ty,p) {return Err("immutable library endpoint has no compiled value ABI".into());}
         let logical=descriptor(ty,p,&mut BTreeSet::new())?;
-        ink_abi::value_wire::Schema::new(logical,named.clone())
+        let records=reachable_records(&logical,&named);
+        ink_abi::value_wire::Schema::new(logical,records)
             .map_err(|_|"immutable library endpoint has no compiled value ABI".to_string())?;
     }
     Ok(())
@@ -202,7 +230,8 @@ pub(super) fn emit(
                 Some(schema) => schema,
                 None => {
                     let logical = descriptor(ty, p, &mut BTreeSet::new())?;
-                    let schema = ink_abi::value_wire::Schema::new(logical, named.clone())
+                    let records = reachable_records(&logical, &named);
+                    let schema = ink_abi::value_wire::Schema::new(logical, records)
                         .ok()
                         .map(|schema| schema.descriptor());
                     schemas.push((ty, schema.clone()));
