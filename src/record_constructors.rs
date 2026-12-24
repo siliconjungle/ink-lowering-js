@@ -102,7 +102,7 @@ fn thunk(e: &mut Emitter<'_>, expr: &Expr, env: &Env, ty: &Type) -> LangResult<S
     let start = e.lines.len();
     let mut required=ink_core::analysis::free_variables(expr).iter().filter_map(|name|env.get(name).map(|(value,_)|value.clone())).collect::<std::collections::BTreeSet<_>>();
     let mut pending=required.iter().cloned().collect::<Vec<_>>();
-    while let Some(value)=pending.pop(){if let Some(fields)=e.split.get(&value){for(_,child)in fields{if required.insert(child.clone()){pending.push(child.clone());}}}}
+    while let Some(value)=pending.pop(){if let Some(fields)=e.split.get(&value){for(_,child)in fields.iter(){if required.insert(child.clone()){pending.push(child.clone());}}}}
     let local = std::mem::take(&mut e.local_values);
     let split = std::mem::take(&mut e.split);
     e.split=split.iter().filter(|(key,_)|required.contains(*key)).map(|(key,value)|(key.clone(),value.clone())).collect();

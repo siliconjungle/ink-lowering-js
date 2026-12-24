@@ -314,6 +314,8 @@ impl<'a> TypedEquality<'a> {
         Ok(format!("{name}({a},{b})"))
     }
 }
+/// The `(field, local)` pairs of one split record.
+type Fields = std::rc::Rc<[(String, String)]>;
 struct Emitter<'a> {
     data_images: BTreeMap<usize, String>,
     inferred_types: std::cell::RefCell<check::Env>,
@@ -338,7 +340,9 @@ struct Emitter<'a> {
     in_place: ink_core::in_place::InPlace,
     /// Immutable lexical records and loop-carried records held as one
     /// local per field. Maps each fresh logical binding to its components.
-    split: BTreeMap<String, Vec<(String, String)>>,
+    /// Field lists are shared: optional emission snapshots this map before
+    /// every attempt, and a snapshot must not copy each list.
+    split: BTreeMap<String, Fields>,
     /// Immutable emitted locals known to hold rounded native Numbers, rather
     /// than the tagged F32 carrier. Never applied to mutable loop/call slots.
     f32_numbers: BTreeSet<String>,
@@ -416,7 +420,7 @@ impl Emitter<'_> {
         self.bind(value)
     }
     fn snapshot_record(&mut self, logical: &str) -> String {
-        let mut slots=self.split[logical].clone();
+        let mut slots=self.split[logical].to_vec();
         let mut changed=false;
         for (_,value) in &mut slots {
             let captured=if self.split.contains_key(value) {self.snapshot_record(value)} else {self.bind(value)};
@@ -425,7 +429,7 @@ impl Emitter<'_> {
         }
         if !changed {return logical.to_owned();}
         let snapshot=self.fresh();
-        self.split.insert(snapshot.clone(),slots);
+        self.split.insert(snapshot.clone(),slots.into());
         snapshot
     }
     fn record_value(&mut self, logical: &str) -> String {
@@ -464,7 +468,7 @@ impl Emitter<'_> {
             })
             .collect();
         let logical = self.fresh();
-        self.split.insert(logical.clone(), components);
+        self.split.insert(logical.clone(), components.into());
         logical
     }
     /// Assign the next state. Every component value is computed before any
@@ -1360,7 +1364,7 @@ impl Emitter<'_> {
                     values.push(format!("[{}]:{}", quote(field), if self.split.contains_key(&value) {self.rebuild(&value)} else {value}));
                 }
                 let value = format!("({{{}}})", values.join(","));
-                self.local_values.record(&value, slots);
+                self.local_values.record(&value, slots.into());
                 value
             }
             Expr::Field(a, n) if matches!(a.as_ref(),Expr::Var(root) if !env.contains_key(root) && (self.p.enums.contains_key(root)||root=="ArithmeticError")) =>
