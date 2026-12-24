@@ -316,9 +316,29 @@ impl<'a> TypedEquality<'a> {
 }
 /// The `(field, local)` pairs of one split record.
 type Fields = std::rc::Rc<[(String, String)]>;
+/// Every expression node inside a function body of `p`, by address.
+fn program_nodes(p: &Program) -> std::collections::HashSet<usize> {
+    let mut nodes = std::collections::HashSet::new();
+    let mut pending: Vec<&Expr> = p.functions.iter().map(|f| &f.body).collect();
+    while let Some(e) = pending.pop() {
+        if nodes.insert(e as *const Expr as usize) {
+            pending.extend(ink_core::analysis::children(e));
+        }
+    }
+    nodes
+}
 struct Emitter<'a> {
     data_images: BTreeMap<usize, String>,
     inferred_types: std::cell::RefCell<check::Env>,
+    /// Addresses of the expression nodes owned by `p`. They are borrowed for
+    /// the emitter's whole life, so an address names one unchanging source
+    /// expression. Temporary expressions built during emission never appear.
+    program_nodes: std::collections::HashSet<usize>,
+    /// The type already inferred for a program node under each expected
+    /// context. A node's free variables have the same types wherever it is
+    /// emitted, so the answer is the same on every later visit. Debug builds
+    /// recompute and compare on each reuse.
+    inferred: std::cell::RefCell<std::collections::HashMap<usize, Vec<(Option<Type>, Type)>>>,
     p: &'a Program,
     next: usize,
     budget: usize,
@@ -581,6 +601,27 @@ impl Emitter<'_> {
             .collect()
     }
     fn infer(&self, e: &Expr, env: &Env, want: Option<&Type>) -> LangResult<Type> {
+        let node = e as *const Expr as usize;
+        if !self.program_nodes.contains(&node) {
+            return self.infer_fresh(e, env, want);
+        }
+        let known = self.inferred.borrow().get(&node).and_then(|seen| {
+            seen.iter().find(|(context, _)| context.as_ref() == want).map(|(_, ty)| ty.clone())
+        });
+        if let Some(ty) = known {
+            debug_assert!(
+                matches!(self.infer_fresh(e, env, want), Ok(fresh) if fresh == ty),
+                "a program expression changed type between visits"
+            );
+            return Ok(ty);
+        }
+        let result = self.infer_fresh(e, env, want);
+        if let Ok(ty) = &result {
+            self.inferred.borrow_mut().entry(node).or_default().push((want.cloned(), ty.clone()));
+        }
+        result
+    }
+    fn infer_fresh(&self, e: &Expr, env: &Env, want: Option<&Type>) -> LangResult<Type> {
         // Consecutive inferences usually share an environment. Keep its typed
         // form while the names and types still match; rebuild it otherwise.
         let mut types = self.inferred_types.borrow_mut();
@@ -2243,6 +2284,8 @@ fn lower_with_layout_inner(
     let mut emitter = Emitter {
         data_images: data_images.clone(),
         inferred_types: Default::default(),
+        program_nodes: program_nodes(p),
+        inferred: Default::default(),
         p,
         next: 0,
         budget: JS_PASS_WORK,
