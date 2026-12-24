@@ -74,7 +74,9 @@ distribution's [contract and evidence](https://github.com/siliconjungle/ink-lang
   right fold, scan, numeric sort, bounded repeat and lazy branches/fallbacks are
   emitted literally. No floating-point reassociation or fused reductions.
 - Ordered sums emit indexed loops with the declared rounding/wrapping at each
-  addition, eliminating per-element reduction callbacks.
+  addition, eliminating per-element reduction callbacks. A pure-only native F32
+  sum rounds each element where it reads it, like every other borrowed read: the
+  list may be a record field or a helper argument that no boundary has rounded.
 - Native F32 `buffer_fill` can use private `Float32Array` storage for Number
   carriers. Exact NaN tags use ordinary slots; tagged writes promote only the
   affected owner range. Growth detaches to growable slots and freezing returns

@@ -513,6 +513,25 @@ impl Emitter<'_> {
             format!("Math.fround({} {op} {})", number(a), number(b))
         } else { arithmetic(op,a,b,t) }
     }
+    /// One element read by an ordered sum over a whole list. A pure-only
+    /// function borrows host lists, so a native F32 element is normalised
+    /// where it is read, exactly as a callback's parameter is: the list may
+    /// be a borrowed record field or a helper's argument that no boundary
+    /// has rounded. Such a sum starts at 0 and is only ever assigned
+    /// Math.fround results, so the accumulator is a Number.
+    fn sum_element(&mut self, element: &str, accumulator: &str, t: &Type) -> String {
+        let value = self.bind(&word_load(element, t));
+        if !self.native_f32 || *t != Type::F32 {
+            return value;
+        }
+        self.f32_numbers.insert(accumulator.to_owned());
+        if self.captured_f32 {
+            return value;
+        }
+        let value = self.bind(&format!("__nfValue({value})"));
+        self.normalized_f32.insert(value.clone());
+        value
+    }
     fn value_equal(&mut self, t: &Type, a: &str, b: &str) -> LangResult<String> {
         self.equality.expr(t, a, b)
     }
@@ -1960,7 +1979,7 @@ impl Emitter<'_> {
                             let out = self.fresh();
                             let index = self.fresh();
                             self.line(format!("let {out}={};for(let {index}=0;{index}<{xs}.length;{index}++){{", zero(&t)));
-                            let value = self.bind(&word_load(&format!("{xs}[{index}]"), &t));
+                            let value = self.sum_element(&format!("{xs}[{index}]"), &out, &t);
                             self.line(format!("{out}={};}}", self.arithmetic("+", &out, &value, &t)));
                             out
                         }
@@ -1984,7 +2003,7 @@ impl Emitter<'_> {
                         "let {out}={};for(let {index}=0;{index}<{xs}.length;{index}++){{",
                         zero(&t)
                     ));
-                    let value = self.bind(&word_load(&format!("{xs}[{index}]"), &t));
+                    let value = self.sum_element(&format!("{xs}[{index}]"), &out, &t);
                     self.line(format!("{out}={};}}", self.arithmetic("+", &out, &value, &t)));
                     out
                 }
