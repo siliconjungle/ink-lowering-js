@@ -342,9 +342,11 @@ lane is unchanged. See `tests/f32_carriers.rs` and the distribution's
 Emission reuses the text of repeated scalar numeric, Boolean and Unit literals,
 keyed by exact numeric type, bits, float representation and count context. It
 caches no runtime value, object or generated local. New literal text and ordinary
-expression work still spend the 200,000 emission budget; the text cache itself
-has the same entry bound. Distinct literals and repeated variable work still
-exhaust that budget. Literal checking, NaN payload reinterpretation, signed zero,
+expression work still spend the normal module pass budget of 200,000.
+The literal text cache retains the same entry bound. Linked applications
+with a state-only public API can spend up to 1,600,000 units across the
+helper graph. Each helper is still limited to 200,000 units. Distinct literals
+and repeated variable work still exhaust those budgets. Literal checking, NaN payload reinterpretation, signed zero,
 ownership and detached public results retain their existing meanings. See
 `tests/literal_text.rs`; this grants no numerical rewrite or profitability fact.
 

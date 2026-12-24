@@ -2130,15 +2130,33 @@ pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exports { Module, Application }
 
-// A module has two separate expression allowances for helpers and their
-// write-into variants. An application emits only helpers. Reuse the second
-// allowance across helpers without increasing the limit for any single body.
+// Regular modules have separate helper and destination passes. A linked
+// application exposes only the state API and has no destination pass.
+// Scale its combined budget with the fourfold increase in the trusted
+// executable structure limit. Each individual body remains bounded.
 const JS_PASS_WORK: usize = 200_000;
+const JS_APPLICATION_WORK: usize = 8 * JS_PASS_WORK;
 fn helper_work(exports: Exports) -> usize {
     match exports {
         Exports::Module => JS_PASS_WORK,
-        Exports::Application => 2 * JS_PASS_WORK,
+        Exports::Application => JS_APPLICATION_WORK,
     }
+}
+
+fn body_allowance(remaining: usize) -> usize {
+    remaining.min(JS_PASS_WORK)
+}
+
+#[test]
+fn application_work_spans_many_individually_bounded_helpers() {
+    assert_eq!(helper_work(Exports::Module), 200_000);
+    let mut remaining = helper_work(Exports::Application);
+    for _ in 0..8 {
+        assert_eq!(body_allowance(remaining), 200_000);
+        remaining -= 199_999;
+    }
+    assert_eq!(body_allowance(remaining), 8);
+    assert_eq!(body_allowance(0), 0);
 }
 
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
@@ -2258,7 +2276,7 @@ fn lower_with_layout_inner(
     let mut input_origins = input_projection::Origins::default();
     let mut remaining = helper_work(exports);
     for (i, f) in p.functions.iter().enumerate() {
-        let allowance = remaining.min(JS_PASS_WORK);
+        let allowance = body_allowance(remaining);
         emitter.budget = allowance;
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
