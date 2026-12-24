@@ -2104,6 +2104,28 @@ impl Emitter<'_> {
 pub fn lower(module: &CheckedModule) -> LangResult<Emission> {
     lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new())
 }
+/// Emit only the state API used by a packaged application. Private helpers
+/// still run through the ordinary checked emitter, including state float
+/// bridges and snapshot support. They have no host callers, so do not build
+/// per-helper public argument descriptors, destinations, or wire codecs.
+pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
+    if module.program().actions.is_empty() {
+        return Err("an application requires a state action or query".into());
+    }
+    let emit = |shared| lower_with_layout_inner(
+        module, None, &BTreeSet::new(), &[], &[], None, &[], shared,
+        &BTreeMap::new(), Exports::Application,
+    );
+    let emitted = match emit(false) {
+        Err(error) if error.starts_with("JavaScript emission budget exceeded") => emit(true),
+        result => result,
+    }?;
+    Ok(emitted.javascript)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exports { Module, Application }
+
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
     plan.require_source_layout_and_boundary_capabilities(true,true,true)?;
     plan.require_source_storage_capabilities_with_relations(true,true,true,true)?;
@@ -2155,9 +2177,9 @@ fn lower_with_layout(
     kernels:&[Option<String>],
     data_images:&BTreeMap<usize,String>,
 ) -> LangResult<Emission> {
-    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images) {
+    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images,Exports::Module) {
         Err(error) if error.starts_with("JavaScript emission budget exceeded") =>
-            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images),
+            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images,Exports::Module),
         result => result,
     }
 }
@@ -2171,6 +2193,7 @@ fn lower_with_layout_inner(
     kernels:&[Option<String>],
     record_copies:bool,
     data_images:&BTreeMap<usize,String>,
+    exports: Exports,
 ) -> LangResult<Emission> {
     let p = module.program();
     let _declared = DeclaredScope::enter(p);
@@ -2221,6 +2244,42 @@ fn lower_with_layout_inner(
     for (i, f) in p.functions.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
+        let mut env = Env::new();
+        let mut vars = vec![];
+        for (n, t) in &f.params {
+            let v = emitter.fresh();
+            if !ink_core::recursion::recursive(f) { emitter.immutable_locals.insert(v.clone()); }
+            env.insert(n.clone(), (v.clone(), t.clone()));
+            vars.push(v);
+        }
+        emitter.lines.clear();
+        emitter.local_values = scalar_records::LocalValues::for_function(f,p);
+        emitter.normalize_parameters(f,&vars);
+        emitter.in_place = if ink_core::recursion::recursive(f) {
+            Default::default()
+        } else {
+            ink_core::in_place::analyse_with_result(&f.body, &f.params, Some(&f.result), p)
+        };
+        let body = if ink_core::recursion::recursive(f) {
+            emitter.line("while(true){");
+            emitter.tail(&f.body, &env, f, &env)?;
+            emitter.line("}");
+            "undefined".into()
+        } else {
+            emitter.expr(&f.body, &env, Some(&f.result))?
+        };
+        javascript.push_str(&format!(
+            "function __fn{i}({}){{\n{}return {body};}}\n",
+            if vars.is_empty() {
+                String::new()
+            } else {
+                vars.join(",")
+            },
+            emitter.lines
+        ));
+        if exports == Exports::Application {
+            continue;
+        }
         let params = f
             .params
             .iter()
@@ -2278,39 +2337,6 @@ fn lower_with_layout_inner(
             }
         }
         input_types.push(json!({"types":projected,"capture":captures}));
-        let mut env = Env::new();
-        let mut vars = vec![];
-        for (n, t) in &f.params {
-            let v = emitter.fresh();
-            if !ink_core::recursion::recursive(f) { emitter.immutable_locals.insert(v.clone()); }
-            env.insert(n.clone(), (v.clone(), t.clone()));
-            vars.push(v);
-        }
-        emitter.lines.clear();
-        emitter.local_values = scalar_records::LocalValues::for_function(f,p);
-        emitter.normalize_parameters(f,&vars);
-        emitter.in_place = if ink_core::recursion::recursive(f) {
-            Default::default()
-        } else {
-            ink_core::in_place::analyse_with_result(&f.body, &f.params, Some(&f.result), p)
-        };
-        let body = if ink_core::recursion::recursive(f) {
-            emitter.line("while(true){");
-            emitter.tail(&f.body, &env, f, &env)?;
-            emitter.line("}");
-            "undefined".into()
-        } else {
-            emitter.expr(&f.body, &env, Some(&f.result))?
-        };
-        javascript.push_str(&format!(
-            "function __fn{i}({}){{\n{}return {body};}}\n",
-            if vars.is_empty() {
-                String::new()
-            } else {
-                vars.join(",")
-            },
-            emitter.lines
-        ));
         let destination = if matches!(f.result, Type::List(_)) {
             json!({"abi":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned"})
         } else {
@@ -2322,7 +2348,8 @@ fn lower_with_layout_inner(
     // A separate budget ensures adding the destination capability does not
     // change the ordinary entrypoints' emission resource limits.
     emitter.budget = 200_000;
-    for (i, f) in p.functions.iter().enumerate() {
+    let destinations = if exports == Exports::Application { &[][..] } else { &p.functions[..] };
+    for (i, f) in destinations.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if !matches!(f.result, Type::List(_)) {
             continue;
@@ -2363,7 +2390,10 @@ fn lower_with_layout_inner(
             emitter.lines
         ));
     }
-    let (prepared_source, prepared_metadata) = prepared::emit(&mut emitter);
+    let (prepared_source, prepared_metadata) = match exports {
+        Exports::Module => prepared::emit(&mut emitter),
+        Exports::Application => (String::new(), Vec::new()),
+    };
     scalar_records::emit(&mut emitter, &mut javascript);
     javascript.push_str(&emitter.equality.source());
     javascript.push_str(&emitter.record_constructors.source());
@@ -2482,6 +2512,14 @@ fn lower_with_layout_inner(
     } else {
         None
     };
+    if exports == Exports::Application {
+        if !emitter.callbacks.is_empty() {
+            javascript.push_str(include_str!("parallel.mjs"));
+        }
+        // The application host owns the bundle manifest. Its only model
+        // entry is createState, which already includes its state metadata.
+        return Ok(Emission { javascript, manifest: Value::Null });
+    }
     interface["private_record_elisions"]=json!(elisions);
     interface["private_sum_spines"]=json!(sum_types);
     interface["f32_storage"] = json!(if has_state || !native_f32 {"exact-u32-bits"} else {"native-number-with-exact-nonfinite-tags"});
