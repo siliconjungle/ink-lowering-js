@@ -2126,6 +2126,17 @@ pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exports { Module, Application }
 
+// A module has two separate expression allowances for helpers and their
+// write-into variants. An application emits only helpers. Reuse the second
+// allowance across helpers without increasing the limit for any single body.
+const JS_PASS_WORK: usize = 200_000;
+fn helper_work(exports: Exports) -> usize {
+    match exports {
+        Exports::Module => JS_PASS_WORK,
+        Exports::Application => 2 * JS_PASS_WORK,
+    }
+}
+
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
     plan.require_source_layout_and_boundary_capabilities(true,true,true)?;
     plan.require_source_storage_capabilities_with_relations(true,true,true,true)?;
@@ -2212,7 +2223,7 @@ fn lower_with_layout_inner(
         inferred_types: Default::default(),
         p,
         next: 0,
-        budget: 200_000,
+        budget: JS_PASS_WORK,
         diagnostic_context: "initialization".into(),
         literal_text: BTreeMap::new(),
         depth: 0,
@@ -2241,7 +2252,10 @@ fn lower_with_layout_inner(
     let mut input_types = vec![];
     let mut nested_inputs = false;
     let mut input_origins = input_projection::Origins::default();
+    let mut remaining = helper_work(exports);
     for (i, f) in p.functions.iter().enumerate() {
+        let allowance = remaining.min(JS_PASS_WORK);
+        emitter.budget = allowance;
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
         let mut env = Env::new();
@@ -2277,6 +2291,7 @@ fn lower_with_layout_inner(
             },
             emitter.lines
         ));
+        remaining -= allowance - emitter.budget;
         if exports == Exports::Application {
             continue;
         }
@@ -2347,7 +2362,7 @@ fn lower_with_layout_inner(
     emitter.local_values = Default::default();
     // A separate budget ensures adding the destination capability does not
     // change the ordinary entrypoints' emission resource limits.
-    emitter.budget = 200_000;
+    emitter.budget = if exports == Exports::Application { remaining } else { JS_PASS_WORK };
     let destinations = if exports == Exports::Application { &[][..] } else { &p.functions[..] };
     for (i, f) in destinations.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
