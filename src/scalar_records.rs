@@ -11,7 +11,7 @@ pub(super) struct LocalValues {
     candidates: BTreeSet<String>,
     memo: BTreeMap<String, String>,
     literals: BTreeMap<String, String>,
-    records: BTreeMap<String, Vec<(String, String)>>,
+    records: BTreeMap<String, super::Fields>,
     record_bytes: usize,
 }
 
@@ -60,7 +60,7 @@ impl LocalValues {
             ..Self::default()
         }
     }
-    pub fn record(&mut self, value: &str, slots: Vec<(String, String)>) {
+    pub fn record(&mut self, value: &str, slots: super::Fields) {
         let bytes = value.len() + slots.iter().map(|(n, v)| n.len() + v.len()).sum::<usize>();
         if slots.len() <= 64
             && self.records.len() < 4096
@@ -71,7 +71,7 @@ impl LocalValues {
             self.records.insert(value.to_owned(), slots);
         }
     }
-    pub fn slots(&self, value: &str) -> Option<Vec<(String, String)>> {
+    pub fn slots(&self, value: &str) -> Option<super::Fields> {
         self.records.get(value).cloned()
     }
     pub fn field(&self, value: &str, name: &str) -> Option<String> {
