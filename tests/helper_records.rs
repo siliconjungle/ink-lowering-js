@@ -54,6 +54,7 @@ fn local_record_helpers_preserve_aliases_composites_owned_fallback_and_all_bits(
                     "projected",
                     "selected",
                     "nested",
+                    "project_returned_lane",
                     "aliases",
                     "owned",
                     "fallible",
@@ -131,6 +132,6 @@ console.log(JSON.stringify({cases:cases.length,calls,exactTypedBytes:true}));
         }
         observations += cases.len();
     }
-    assert_eq!(observations, 1080);
+    assert_eq!(observations, 1200);
     fs::remove_dir_all(root).unwrap();
 }

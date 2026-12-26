@@ -460,6 +460,16 @@ impl Emitter<'_> {
         self.local_values.record(&value,self.split[&snapshot].clone());
         value
     }
+    // A projected field may itself be a split record. Its logical name is
+    // an emitter handle, not a declared JavaScript local. Both direct and
+    // helper-return projections must snapshot the fields before exposing it.
+    fn projected_value(&mut self, value: String) -> String {
+        if self.split.contains_key(&value) {
+            self.record_value(&value)
+        } else {
+            value
+        }
+    }
     fn rebuild(&self, logical: &str) -> String {
         let components = &self.split[logical];
         format!(
@@ -1436,14 +1446,16 @@ impl Emitter<'_> {
             }
             Expr::Field(..) if scalar_records::projection(self,e,env).is_some() => {
                 let value=scalar_records::projection(self,e,env).unwrap();
-                if self.split.contains_key(&value) {self.record_value(&value)} else {value}
+                self.projected_value(value)
             }
             Expr::Field(a, n) => {
                 let at = self.infer(a, env, None)?;
                 let av = self.expr(a, env, None)?;
                 let av = self.bind(&av);
                 if matches!(&at,Type::Named(n) if self.equality.elisions.contains(n)) {return Ok(av);}
-                if let Some(value)=self.local_values.field(&av,n) {return Ok(value);}
+                if let Some(value) = self.local_values.field(&av, n) {
+                    return Ok(self.projected_value(value));
+                }
                 let field = if matches!(at, Type::Vector(..)) {
                     ["x", "y", "z", "w"]
                         .iter()

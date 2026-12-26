@@ -5,6 +5,17 @@ record Owned { values:Buffer<f64>, }
 fn advance(r:Lane)->Lane {
     return Lane{..r,a:r.b,b:-r.a};
 }
+// A record-valued field of an expanded helper call is still a whole
+// value when the caller binds, copies, or returns that field.
+fn envelope(r:Lane)->Nested {
+    let lane=Lane{..r,a:r.b,b:r.a,index:r.index+1};
+    return Nested{lane:lane,extra:r.a};
+}
+fn project_returned_lane(x:f64,y:f64,n:u32)->Lane {
+    let r=Lane{a:x,b:y,index:n,stop:false,label:"project",values:[x,y]};
+    let retained=envelope(r).lane;
+    return Lane{..retained,stop:retained.index==4};
+}
 fn drive(x:f64,y:f64,n:u32)->Lane {
     let r=Lane{a:x,b:y,index:0,stop:false,label:"lane",values:[x,y]};
     return repeat_until(n,r,fn(s)=>s.stop,fn(i)=>fn(s)=>advance(Lane{..s,index:i,stop:i==7}));
