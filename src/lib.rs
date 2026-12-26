@@ -2205,10 +2205,11 @@ enum Exports { Module, Application }
 
 // Regular modules have separate helper and destination passes. A linked
 // application exposes only the state API and has no destination pass.
-// Scale its combined budget with the fourfold increase in the trusted
-// executable structure limit. Each individual body remains bounded.
+// Allow one application-wide pool comparable to the core structure
+// allowance. A large linked program can contain thousands of small
+// helpers. No one helper may spend more than a regular module pass.
 const JS_PASS_WORK: usize = 200_000;
-const JS_APPLICATION_WORK: usize = 8 * JS_PASS_WORK;
+const JS_APPLICATION_WORK: usize = 8_192_000;
 fn helper_work(exports: Exports) -> usize {
     match exports {
         Exports::Module => JS_PASS_WORK,
@@ -2224,12 +2225,19 @@ fn body_allowance(remaining: usize) -> usize {
 fn application_work_spans_many_individually_bounded_helpers() {
     assert_eq!(helper_work(Exports::Module), 200_000);
     let mut remaining = helper_work(Exports::Application);
-    for _ in 0..8 {
+    // Spend the former aggregate budget on 20,000 small helpers.
+    for _ in 0..20_000 {
         assert_eq!(body_allowance(remaining), 200_000);
-        remaining -= 199_999;
+        remaining -= 80;
     }
-    assert_eq!(body_allowance(remaining), 8);
-    assert_eq!(body_allowance(0), 0);
+    assert_eq!(body_allowance(remaining), 200_000);
+    for _ in 0..32 {
+        assert_eq!(body_allowance(remaining), 200_000);
+        remaining -= 200_000;
+    }
+    assert_eq!(body_allowance(remaining), 192_000);
+    remaining -= body_allowance(remaining);
+    assert_eq!(body_allowance(remaining), 0);
 }
 
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {

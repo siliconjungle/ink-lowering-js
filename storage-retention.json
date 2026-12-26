@@ -34,6 +34,10 @@
       "reason": "Repository source/history or exact dependency validation input; existing generated outputs require separate classification."
     },
     {
+      "path": "src/lib.rs",
+      "reason": "Application emission allowance, individual function bounds and regression test."
+    },
+    {
       "path": "src",
       "reason": "Repository source/history or exact dependency validation input; existing generated outputs require separate classification."
     },

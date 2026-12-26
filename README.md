@@ -346,7 +346,7 @@ keyed by exact numeric type, bits, float representation and count context. It
 caches no runtime value, object or generated local. New literal text and ordinary
 expression work still spend the normal module pass budget of 200,000.
 The literal text cache retains the same entry bound. Linked applications
-with a state-only public API can spend up to 1,600,000 units across the
+with a state-only public API can spend up to 8,192,000 units across the
 helper graph. Each helper is still limited to 200,000 units. Distinct literals
 and repeated variable work still exhaust those budgets. Literal checking, NaN payload reinterpretation, signed zero,
 ownership and detached public results retain their existing meanings. See
