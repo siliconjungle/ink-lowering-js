@@ -391,6 +391,19 @@ fn program_nodes<'a>(p: &'a Program, literals: &mut AsciiLiterals<'a>) -> std::c
     }
     nodes
 }
+/// Only an immediate split loop update can consume branch components
+/// directly. Keep ordinary values (including host results) materialized.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprUse {
+    Value,
+    Count,
+    SplitUpdate,
+}
+impl ExprUse {
+    fn update(split: bool) -> Self {
+        if split { Self::SplitUpdate } else { Self::Value }
+    }
+}
 struct Emitter<'a> {
     ascii_literals: AsciiLiterals<'a>,
     data_images: BTreeMap<usize, String>,
@@ -1325,16 +1338,16 @@ impl Emitter<'_> {
         Ok(())
     }
     fn expr(&mut self, e: &Expr, env: &Env, want: Option<&Type>) -> LangResult<String> {
-        self.expr_carrier(e, env, want, false)
+        self.expr_carrier(e, env, want, ExprUse::Value)
     }
-    fn expr_carrier(&mut self, e: &Expr, env: &Env, want: Option<&Type>, count_number: bool) -> LangResult<String> {
+    fn expr_carrier(&mut self, e: &Expr, env: &Env, want: Option<&Type>, usage: ExprUse) -> LangResult<String> {
         // Target resource bound, matching C's scalar emission guard. A known
         // expression nesting cannot exceed the bounded emitter stack.
         if self.depth >= EXPRESSION_DEPTH {
             return Err("JavaScript expression emission depth budget exceeded".into());
         }
         self.depth += 1;
-        let result = self.expr_inner(e, env, want, count_number).and_then(|mut value| {
+        let result = self.expr_inner(e, env, want, usage).and_then(|mut value| {
             // Pure-only functions borrow host containers and normalize reads
             // at demand. Captured stateful helpers already have typed carriers.
             // Every other F32 constructor/arithmetic/call already produces the
@@ -1342,7 +1355,7 @@ impl Emitter<'_> {
             if self.native_f32 && self.infer(e,env,want)? == Type::F32 {
                 let number = match e {
                     Expr::Float(bits) => !f32::from_bits(*bits).is_nan(),
-                    Expr::Num(_) => !count_number,
+                    Expr::Num(_) => usage != ExprUse::Count,
                     Expr::Binary(op,_,_) => matches!(op.as_str(), "+" | "-" | "*"),
                     Expr::Call(n,_) => matches!(n.as_str(), "sqrt" | "f32_div") && !self.p.functions.iter().any(|f| &f.name == n),
                     _ => false,
@@ -1360,7 +1373,8 @@ impl Emitter<'_> {
         self.depth -= 1;
         result
     }
-    fn expr_inner(&mut self, e: &Expr, env: &Env, want: Option<&Type>, count_number: bool) -> LangResult<String> {
+    fn expr_inner(&mut self, e: &Expr, env: &Env, want: Option<&Type>, usage: ExprUse) -> LangResult<String> {
+        let count_number = usage == ExprUse::Count;
         if self.budget==0 && !matches!(e,Expr::Num(_)|Expr::Float(_)|Expr::Double(_)|Expr::Bool(_)|Expr::Unit){
             return Err(format!("JavaScript emission budget exceeded at {}",self.diagnostic_context));
         }
@@ -1482,7 +1496,9 @@ impl Emitter<'_> {
                     local.insert(n.clone(), (value, at));
                     rest = b;
                 }
-                self.expr(rest, &local, Some(&t))?
+                // Initializers have their own consumers. Only the body
+                // returns to the same split update as the entire let.
+                self.expr_carrier(rest, &local, Some(&t), ExprUse::update(usage == ExprUse::SplitUpdate))?
             }
             Expr::Record(n, fields) if self.equality.elisions.contains(n) => {
                 self.expr(&fields[0].1,env,Some(&self.p.records[n][0].1))?
@@ -1558,9 +1574,9 @@ impl Emitter<'_> {
                     // Both operands have exact finite Number carriers. Use the
                     // ordinary emitter entry to retain node/depth accounting and
                     // evaluate each collection, left then right, exactly once.
-                    let av = self.expr_carrier(a, env, Some(&at), true)?;
+                    let av = self.expr_carrier(a, env, Some(&at), ExprUse::Count)?;
                     let av = self.bind(&av);
-                    let bv = self.expr_carrier(b, env, Some(&at), true)?;
+                    let bv = self.expr_carrier(b, env, Some(&at), ExprUse::Count)?;
                     let bv = self.bind(&bv);
                     return Ok(count_carrier::emit(op, &av, &bv));
                 }
@@ -1681,7 +1697,7 @@ impl Emitter<'_> {
                 format!("[{}]", values.join(","))
             }
             Expr::Call(n, args) if n == "choose" => {
-                if let Some(value)=helper_inline::choose_record(self,args,env,&t) {return value;}
+                if let Some(value)=helper_inline::choose_record(self,args,env,&t,usage) {return value;}
                 let c = self.expr(&args[0], env, Some(&Type::Bool))?;
                 let out = self.fresh();
                 self.line(format!("let {out};if({c}){{"));
@@ -1761,7 +1777,7 @@ impl Emitter<'_> {
                 let idx = self.bind(&format!("({index}>>>0)"));
                 let (body, local) =
                     Self::callback(&args[3], env, &[(idx, Type::U32), (out.clone(), t.clone())])?;
-                let value = self.expr(body, &local, Some(&t))?;
+                let value = self.expr_carrier(body, &local, Some(&t), ExprUse::update(split.is_some()))?;
                 if split.is_some() {
                     self.split_update(&out, &value);
                     self.line("}");
@@ -1995,7 +2011,7 @@ impl Emitter<'_> {
                 let idx = self.bind(&format!("({index}>>>0)"));
                 let (body, local) =
                     Self::callback(&args[2], env, &[(idx, Type::U32), (out.clone(), t.clone())])?;
-                let value = self.expr(body, &local, Some(&t))?;
+                let value = self.expr_carrier(body, &local, Some(&t), ExprUse::update(split.is_some()))?;
                 if split.is_some() {
                     self.split_update(&out, &value);
                     self.line("}");
@@ -2045,7 +2061,7 @@ impl Emitter<'_> {
                 };
                 let (body, local) =
                     Self::callback(&args[if n == "fold_until" { 3 } else { 2 }], env, &values)?;
-                let value = self.expr(body, &local, Some(&t))?;
+                let value = self.expr_carrier(body, &local, Some(&t), ExprUse::update(split.is_some()))?;
                 if split.is_some(){self.split_update(&out,&value);}else{self.line(format!("{out}={value};"));}
                 if let Some(flag) = stop {
                     self.line(format!("if({flag})break;"));

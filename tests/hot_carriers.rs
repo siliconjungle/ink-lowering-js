@@ -141,3 +141,79 @@ strict.deepEqual(instance.invoke_json('remaining',[]).result,[5]);"#,
         run(&js);
     }
 }
+
+#[test]
+fn only_immediate_split_updates_merge_selected_record_fields() {
+    let source = r#"module branch_updates;
+record Pair { a:u32,b:u32, }
+record Source { take:Bool,yes:Pair,no:Pair, }
+record Collector { data:Buffer<u32>,held:u32, }
+fn swapped(x:u32)->Pair {
+    return repeat(3,Pair{a:x,b:x+1},fn(i)=>fn(s)=>choose(i==1,
+        Pair{a:s.b,b:s.a},Pair{a:s.a+1,b:s.b+2}));
+}
+fn selected(p:Source)->Pair {
+    return repeat_until(2,Pair{a:0,b:0},fn(s)=>s.a==7,fn(i)=>fn(s)=>
+        choose(p.take,choose(i==0,p.yes,Pair{a:s.b,b:s.a}),p.no));
+}
+fn forward(xs:List<u32>)->Pair {
+    return foldl(xs,Pair{a:1,b:2},fn(x)=>fn(s)=>choose(x==0,
+        Pair{a:s.b,b:s.a},Pair{a:s.a+x,b:s.b}));
+}
+fn backward(xs:List<u32>)->Pair {
+    return foldr(xs,Pair{a:1,b:2},fn(x)=>fn(s)=>choose(x==0,
+        Pair{a:s.b,b:s.a},Pair{a:s.a+x,b:s.b}));
+}
+fn borrow(xs:List<u32>,seed:Pair)->u32 {
+    let held=foldl(xs,seed,fn(x)=>fn(s)=>choose(x==0,s,Pair{a:s.b,b:s.a}));
+    return held.a;
+}
+fn collected()->List<u32> {
+    let out:Buffer<u32>=Buffer.empty();
+    let r=repeat(4,Collector{data:out,held:0},fn(i)=>fn(s)=>choose(i==0,
+        Collector{data:s.data,held:1},Collector{data:s.data.push(s.held),held:s.held+2}));
+    return r.data.freeze();
+}
+fn until(xs:List<u32>)->Pair {
+    return fold_until(xs,Pair{a:1,b:2},fn(x)=>fn(s)=>x==0,fn(x)=>fn(s)=>
+        choose(x==0,Pair{a:s.b,b:s.a},Pair{a:s.a+x,b:s.b}));
+}"#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let mut js = lower(&module).unwrap().javascript;
+    for i in [0, 1, 2, 3, 5, 6] {
+        let body = function(&js, i);
+        let step = body
+            .split_once("for(")
+            .unwrap()
+            .1
+            .split("\nreturn ")
+            .next()
+            .unwrap();
+        assert!(
+            !step.contains("({\"a\":") && !step.contains("({\"data\":"),
+            "{body}"
+        );
+    }
+    js.push_str(
+        r#"
+import strict from 'node:assert/strict';
+strict.deepEqual(__fn0(1),{a:5,b:4});
+const reads=[];
+const pair={get a(){reads.push('a');return 7},get b(){reads.push('b');return 6}};
+const source={get take(){reads.push('take');return true},
+              get yes(){reads.push('yes');return pair},get no(){throw Error('unselected')}};
+strict.deepEqual(__fn1(source),{a:7,b:6});
+strict.deepEqual(reads,['take','yes','a','b']);
+strict.deepEqual(__fn1({take:true,yes:{a:2,b:5}}),{a:5,b:2});
+strict.throws(()=>__fn1({take:false,get no(){throw Error('selected')}}),/selected/);
+strict.deepEqual(__fn2([4,0,7]),{a:9,b:5});
+strict.deepEqual(__fn3([4,0,7]),{a:6,b:8});
+const seed={a:17,get b(){throw Error('unused borrowed field')}};
+strict.equal(__fn4([],seed),17);
+strict.equal(__fn4([0],seed),17);
+strict.deepEqual(__fn5(),[1,3,5]);
+strict.deepEqual(__fn6([4,0,7]),{a:2,b:5});
+"#,
+    );
+    run(&js);
+}

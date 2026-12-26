@@ -1,6 +1,6 @@
 //! Bounded literal helper expansion. This changes local storage and call
 //! boundaries, not source arithmetic, contracts, or implementation selection.
-use super::{Emitter, Env};
+use super::{Emitter, Env, ExprUse};
 use ink_core::{analysis, recursion, syntax::*};
 
 fn scalar(t: &Type) -> bool {
@@ -14,18 +14,20 @@ fn scalar_helper(e: &Emitter<'_>, f: &Function) -> bool {
         && f.params.iter().all(|(_, t)| scalar(t) || matches!(t, Type::List(inner) if scalar(inner)))
 }
 
-/// A record produced inside an expanded helper can merge its fields directly.
-/// This avoids rebuilding a carrier merely to unpack it again in the caller.
+/// A split update and an expanded helper can merge a record's fields in
+/// fresh locals. Each selected arm computes all fields before any receiver
+/// slot changes. Whole-value users still see the ordinary record literal.
 pub(super) fn choose_record(
     e: &mut Emitter<'_>,
     args: &[Expr],
     env: &Env,
     ty: &Type,
+    usage: ExprUse,
 ) -> Option<ink_core::LangResult<String>> {
     let Type::Named(name) = ty else {
         return None;
     };
-    if e.inline_depth == 0
+    if (e.inline_depth == 0 && usage != ExprUse::SplitUpdate)
         || e.equality.elisions.contains(name)
     {
         return None;
@@ -46,7 +48,7 @@ pub(super) fn choose_record(
         }
         e.line(format!("if({condition}){{"));
         for (index, branch) in args[1..].iter().enumerate() {
-            let value = e.expr(branch, env, Some(ty))?;
+            let value = e.expr_carrier(branch, env, Some(ty), usage)?;
             let values = match super::record_literal_fields(&value, &fields) {
                 Some(values) => values,
                 None => {
