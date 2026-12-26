@@ -2,6 +2,14 @@
   "schema": 1,
   "keep": [
     {
+      "path": "tests/utf8_access.rs",
+      "reason": "Compare generated string access with the Ink interpreter and detect temporary ASCII encodings."
+    },
+    {
+      "path": "src/primitives.mjs",
+      "reason": "JavaScript target UTF-8 primitives, including allocation-free ASCII lookup."
+    },
+    {
       "path": ".github",
       "reason": "Repository source/history or exact dependency validation input; existing generated outputs require separate classification."
     },

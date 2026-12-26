@@ -11,8 +11,20 @@ const __ink_bytes=s=>__ink_encoder.encode(s);
 // Preserve TextEncoder's replacement width for a lone surrogate at trusted hosts.
 function __ink_byte_len(s,start=0,end=s.length){let n=0;for(let i=start;i<end;i++){const c=s.charCodeAt(i);if(c<128)n++;else if(c<2048)n+=2;else if(c>=0xd800&&c<=0xdbff&&i+1<end&&s.charCodeAt(i+1)>=0xdc00&&s.charCodeAt(i+1)<=0xdfff){n+=4;i++;}else n+=3;}return n;}
 const __ink_boundary=(b,i)=>i<=b.length&&(i===b.length||(b[i]&0xc0)!==0x80);
-function __ink_byte_at(s,i){const b=__ink_bytes(s);return i<b.length?{Some:b[i]}:{None:null};}
-function __ink_slice(s,a,z){const b=__ink_bytes(s);return a<=z&&__ink_boundary(b,a)&&__ink_boundary(b,z)?{Some:__ink_decoder.decode(b.subarray(a,z))}:{None:null};}
+// ASCII code units have the same offsets and values as their UTF-8 bytes.
+// Keep the UTF-8 boundary checks and scalar replacement behavior for other text.
+const __ink_non_ascii=/[^\x00-\x7f]/;
+function __ink_byte_at(s,i){
+  if(!__ink_non_ascii.test(s))return i<s.length?{Some:s.charCodeAt(i)}:{None:null};
+  const b=__ink_bytes(s);
+  return i<b.length?{Some:b[i]}:{None:null};
+}
+function __ink_slice(s,a,z){
+  if(a>z)return {None:null};
+  if(!__ink_non_ascii.test(s))return z<=s.length?{Some:s.slice(a,z)}:{None:null};
+  const b=__ink_bytes(s);
+  return __ink_boundary(b,a)&&__ink_boundary(b,z)?{Some:__ink_decoder.decode(b.subarray(a,z))}:{None:null};
+}
 function __ink_concat(a,b){const s=a+b;if(__ink_byte_len(s)>4294967295)throw Error('String exceeds U32 byte length');return s;}
 function __ink_find(s,needle,from){let unit=0,bytes=0;while(bytes<from&&unit<s.length){const c=s.charCodeAt(unit++);if(c<128)bytes++;else if(c<2048)bytes+=2;else if(c>=0xd800&&c<=0xdbff&&unit<s.length&&s.charCodeAt(unit)>=0xdc00&&s.charCodeAt(unit)<=0xdfff){bytes+=4;unit++;}else bytes+=3;}if(bytes!==from)return {None:null};const at=s.indexOf(needle,unit);return at<0?{None:null}:{Some:bytes+__ink_byte_len(s,unit,at)};}
 
