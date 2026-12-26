@@ -320,3 +320,118 @@ fn scalar_record_argument_capacity_preserves_ordinary_calls() {
     }
     run(&js);
 }
+
+#[test]
+fn immediate_integer_fold_preserves_bounds_payloads_and_selected_reads() {
+    let source = r#"module integer_payload;
+record Probe { value:f64,hit:u32,miss:u32, }
+fn unsigned64(x:f64)->u32{return u32_from_f64(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn signed64(x:f64)->i32{return i32_from_f64(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn wide64(x:f64)->u64{return u64_from_f64(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn unsigned32(x:f32)->u32{return u32_from_f32(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn signed32(x:f32)->i32{return i32_from_f32(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn wide32(x:f32)->u64{return u64_from_f32(x).fold(fn(n)=>n,fn(unit)=>19);}
+fn optional(x:f64)->Option<u32>{return u32_from_f64(x);}
+fn stored(x:f64)->u32{let choice=u32_from_f64(x);return choice.fold(fn(n)=>n,fn(unit)=>19);}
+fn observe(p:Probe)->u32{return u32_from_f64(p.value).fold(fn(n)=>n+p.hit,fn(unit)=>p.miss);}"#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let mut js = lower(&module).unwrap().javascript;
+    for i in 0..6 {
+        let body = function(&js, i);
+        assert!(
+            body.contains("__ink_checked_integer(") && body.contains("!==undefined"),
+            "{body}"
+        );
+        assert!(!body.contains("Object.hasOwn("), "{body}");
+    }
+    for i in [6, 7] {
+        assert!(function(&js, i).contains("__ink_from_float("));
+    }
+    let mut cases = Vec::new();
+    let p = module.program();
+    for x in [
+        -0.0,
+        0.0,
+        -0.99,
+        1.75,
+        -1.75,
+        -2147483648.9,
+        -2147483649.0,
+        2147483647.9,
+        2147483648.0,
+        4294967295.9,
+        4294967296.0,
+        f64::from_bits(0x43efffffffffffff),
+        18446744073709551616.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::from_bits(0x7ff0000000001234),
+    ] {
+        for (i, f) in p.functions.iter().take(6).enumerate() {
+            let arg = if i < 3 {
+                json!({"F64Bits":x.to_bits().to_string()})
+            } else {
+                json!({"F32Bits":(x as f32).to_bits()})
+            };
+            let input = eval::Value::from_program_json(&arg, &f.params[0].1, p).unwrap();
+            let mut expected = eval::call_checked(&module, &f.name, vec![input], &mut 100_000)
+                .unwrap()
+                .json();
+            if let Some(wide) = expected.as_u64().filter(|_| i % 3 == 2) {
+                expected = json!(wide.to_string());
+            }
+            cases.push(json!([f.name, arg, expected]));
+        }
+    }
+    js.push_str("\nimport strict from 'node:assert/strict';\nconst cases=");
+    js.push_str(&serde_json::to_string(&cases).unwrap());
+    js.push_str(r#";
+for (const [name,arg,expected] of cases) {
+ const f=compiledValues[name],v=f.params[0].capture(arg);
+ const bytes=valueCodecs[name].result.encode(expected);
+ strict.deepEqual(f.result.encode(callCompiled(name,[v])),bytes,name);
+ strict.deepEqual(f.result.encode(callPreparedCompiled(prepareCompiled(name,[]),[v])),bytes,name);
+}
+strict.deepEqual(__fn6(0),{Some:0});
+strict.deepEqual(__fn6(-1),{None:null});
+strict.equal(__fn7(-0.5),0);
+const reads=[];
+strict.equal(__fn8({get value(){reads.push('source');return 4.9},
+ get hit(){reads.push('hit');return 2},get miss(){throw Error('miss')}}),6);
+strict.equal(__fn8({get value(){reads.push('source');return Infinity},
+ get hit(){throw Error('hit')},get miss(){reads.push('miss');return 11}}),11);
+strict.deepEqual(reads,['source','hit','source','miss']);
+strict.throws(()=>__fn8({get value(){throw Error('first')},get miss(){throw Error('late')}}),/first/);
+"#);
+    run(&js);
+}
+
+#[test]
+fn append_writes_only_the_full_detached_range_and_commits_after_success() {
+    let mut js = include_str!("../src/temporary.mjs").to_owned();
+    js.push_str(
+        r#"
+import strict from 'node:assert/strict';
+const whole=new __InkBuffer([1,2,3,4]);
+const [left,right]=__bufferSplit(whole,2);
+strict.equal(left.push(4294967295),left);
+strict.deepEqual(left.freeze(),[1,2,4294967295]);
+strict.deepEqual(right.freeze(),[3,4]);
+strict.deepEqual(right.truncate(1).push(-0).freeze(),[3,-0]);
+strict.deepEqual(__bufferAppend(left,right).push(9).freeze(),[1,2,4294967295,3,-0,9]);
+const typed=__bufferFillF32(4,1.5),tag={F32Bits:0x7fc00001};
+strict.deepEqual(typed.pop().push(tag).push(-0).freeze(),[1.5,1.5,1.5,tag,-0]);
+strict.ok(Array.isArray(typed.data));
+const [a,b]=__bufferSplit(__bufferFillF32(3,4.5),1);
+strict.deepEqual(__bufferAppend(a,b).push(0).freeze(),[4.5,4.5,4.5,0]);
+const locked=new __InkBuffer(Object.preventExtensions([1]));
+strict.throws(()=>locked.push(2),TypeError);
+strict.equal(locked.length,1);
+const full=new __InkBuffer([]);full.end=4294967295;
+strict.throws(()=>full.push(5),/buffer length exhausted/);
+strict.equal(full.end,4294967295);
+strict.equal(full.data.length,0);
+"#,
+    );
+    run(&js);
+}

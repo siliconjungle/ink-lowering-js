@@ -27,7 +27,9 @@ class __InkBuffer {
   return this;
  }
  detach(){if(this.shared||this.start!==0||this.end!==this.data.length||!Array.isArray(this.data)){this.data=Array.isArray(this.data)?this.data.slice(this.start,this.end):Array.from(this.data.subarray(this.start,this.end));this.start=0;this.end=this.data.length;this.shared=false;}}
- push(v){if(this.length>=4294967295)throw Error('buffer length exhausted');this.detach();this.data.push(v);this.end++;return this;}
+ // After detach the full growable array belongs to this buffer and
+ // end is its length. Commit the new bound only after the store succeeds.
+ push(v){if(this.length>=4294967295)throw Error('buffer length exhausted');this.detach();this.data[this.end]=v;this.end++;return this;}
  pop(){this.length=Math.max(0,this.length-1);return this;}
  truncate(n){this.length=Math.min(this.length,n);return this;}
  slice(start=0,end=this.length){return Array.isArray(this.data)?this.data.slice(this.start+start,this.start+Math.min(end,this.length)):Array.from(this.data.subarray(this.start+start,this.start+Math.min(end,this.length)));}

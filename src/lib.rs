@@ -400,6 +400,7 @@ enum ExprUse {
     Count,
     SplitUpdate,
     FieldArgument,
+    FoldInteger,
 }
 impl ExprUse {
     fn update(split: bool) -> Self {
@@ -1690,6 +1691,7 @@ impl Emitter<'_> {
                 let (params,_)=ink_core::primitives::signature(n,first.as_ref())?;
                 let values=args.iter().zip(params).map(|(a,t)|self.expr(a,env,Some(&t))).collect::<LangResult<Vec<_>>>()?;
                 crate::primitives::expression_with_double(n, &values, first.as_ref(), self.native_f32,
+                    usage == ExprUse::FoldInteger,
                     |value| self.local_values.double_number(value))?
             }
             Expr::Call(n, args) if ["vec2", "vec3", "vec4"].contains(&n.as_str()) => {
@@ -2222,7 +2224,14 @@ impl Emitter<'_> {
                 ) =>
             {
                 let xt = self.infer(xs, env, None)?;
-                let value = self.expr(xs, env, None)?;
+                // Only the immediate fold of a fixed-width conversion can
+                // consume a private payload. Keep the entire receiver's
+                // evaluation at its original position and charge it normally.
+                let direct = method == "fold"
+                    && matches!(xs.as_ref(), Expr::Call(n, _) if primitives::checked_integer(n))
+                    && !self.equality.sums.contains_type(self.p, &xt)?;
+                let usage = if direct { ExprUse::FoldInteger } else { ExprUse::Value };
+                let value = self.expr_carrier(xs, env, None, usage)?;
                 let value=self.equality.sums.view_type(self.p,&xt,&value)?;
                 let value = self.bind(&value);
                 if method == "fold" {
@@ -2232,11 +2241,16 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let out = self.fresh();
-                    self.line(format!(
-                        "let {out};if(Object.hasOwn({value},{})){{",
-                        quote(tag_a)
-                    ));
-                    let item = self.bind(&format!("{value}[{}]", quote(tag_a)));
+                    let item = if direct {
+                        self.line(format!("let {out};if({value}!==undefined){{"));
+                        value.clone()
+                    } else {
+                        self.line(format!(
+                            "let {out};if(Object.hasOwn({value},{})){{",
+                            quote(tag_a)
+                        ));
+                        self.bind(&format!("{value}[{}]", quote(tag_a)))
+                    };
                     let (body, local) = Self::callback(&args[0], env, &[(item, a)])?;
                     let body = self.expr(body, &local, Some(&t))?;
                     self.line(format!("{out}={body};}}else{{"));
