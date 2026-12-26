@@ -2,6 +2,10 @@
   "schema": 1,
   "keep": [
     {
+      "path": "src/field_arguments.rs",
+      "reason": "Private record expansion for direct field consumers."
+    },
+    {
       "path": "src/constructors.rs",
       "reason": "JavaScript lowering for Ink values with static field names."
     },

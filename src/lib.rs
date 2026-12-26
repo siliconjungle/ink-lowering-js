@@ -33,6 +33,7 @@ mod primitives;
 mod count_carrier;
 mod prepared;
 mod helper_inline;
+mod field_arguments;
 mod scalar_records;
 mod float_islands;
 type Env = BTreeMap<String, (String, Type)>;
@@ -398,6 +399,7 @@ enum ExprUse {
     Value,
     Count,
     SplitUpdate,
+    FieldArgument,
 }
 impl ExprUse {
     fn update(split: bool) -> Self {
@@ -1489,8 +1491,13 @@ impl Emitter<'_> {
                     } else { match aliased {
                         Some(v) => v,
                         None => {
-                            let value = self.expr(a, env, Some(&at))?;
-                            self.lexical_value(&value, &at)
+                            let usage = field_arguments::binding(self, a, &at, n, b);
+                            let value = self.expr_carrier(a, env, Some(&at), usage)?;
+                            let local = self.lexical_value(&value, &at);
+                            if usage == ExprUse::FieldArgument && self.local_values.argument(&value) {
+                                self.local_values.mark_argument(&local);
+                            }
+                            local
                         }
                     }};
                     local.insert(n.clone(), (value, at));
@@ -2186,14 +2193,25 @@ impl Emitter<'_> {
                 // Every argument executes once, left to right, before entering
                 // an expanded body. Keep local record fields when possible;
                 // a failed or unhelpful expansion rebuilds the ordinary value.
-                for (expr, (_, ty)) in args.iter().zip(&f.params) {
-                    let value = self.expr(expr, env, Some(ty))?;
-                    values.push(self.lexical_value(&value,ty));
+                for (pos, (expr, (_, ty))) in args.iter().zip(&f.params).enumerate() {
+                    let demand = field_arguments::direct(self, index, &f, pos, expr);
+                    let value = self.expr_carrier(expr, env, Some(ty), demand)?;
+                    // Worker-only arguments already have strict local fields.
+                    // They do not enable extra ordinary inline expansions.
+                    let expanded = demand == ExprUse::FieldArgument
+                        || matches!(expr, Expr::Var(n) if env.get(n).is_some_and(|(v,_)| self.local_values.argument(v)));
+                    values.push(if expanded && self.local_values.argument(&value) { value }
+                        else { self.lexical_value(&value,ty) });
                 }
                 if inline {
                     if let Some(value)=helper_inline::call(self,&f,&values) {return Ok(value);}
                 }
                 if let Some(value)=scalar_records::call(self,index,&f,&values) {return Ok(value);}
+                if usage == ExprUse::FieldArgument {
+                    if let Some(value) = field_arguments::expand(self,index,&f,&values) {
+                        return Ok(value);
+                    }
+                }
                 let values=values.iter().map(|v|if self.split.contains_key(v){self.rebuild(v)}else{v.clone()}).collect::<Vec<_>>();
                 Ok::<_, String>(format!("__fn{index}({})", values.join(",")))?
             }

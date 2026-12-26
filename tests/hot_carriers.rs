@@ -217,3 +217,106 @@ strict.deepEqual(__fn6([4,0,7]),{a:2,b:5});
     );
     run(&js);
 }
+
+fn workers(js: &str) -> usize {
+    js.lines()
+        .filter_map(|line| line.strip_prefix("function __record"))
+        .filter(|name| name.starts_with(|c: char| c.is_ascii_digit()))
+        .count()
+}
+
+#[test]
+fn scalar_record_arguments_keep_strict_calls_and_share_the_projecting_worker() {
+    let source = r#"module field_arguments;
+record Key { x:u32,y:u32, }
+record Input { first:u32,second:u32,unused:u32,flag:Bool, }
+record Values { left:f64,right:f64, }
+fn key(a:u32,b:u32,c:u32)->Key {
+    let x=a+1;
+    return Key{x:x,y:rem_or(b+x,17,0)};
+}
+fn mix(k:Key,gain:f64)->f64 {return gain*f64_from_u32(k.x+k.y+k.x);}
+fn direct(h:Input)->f64 {return mix(key(h.first,h.second,h.unused),1f64);}
+fn shared(h:Input)->f64 {
+    let r=key(h.first,h.second,h.unused);
+    return choose(h.flag,mix(r,0.5f64),mix(r,1f64));
+}
+fn pass(k:Key)->Key {return k;}
+fn escape(h:Input)->Key {return pass(key(h.first,h.second,h.unused));}
+fn mixed(a:u32)->Key {
+    let r=key(a,2,0);
+    let b=mix(r,1f64);
+    return choose(b>0f64,r,Key{x:7,y:9});
+}
+fn put(out:Buffer<u32>,k:Key)->Buffer<u32>{return out.push(k.x).push(k.y);}
+fn kept(a:u32)->List<u32> {
+    let out:Buffer<u32>=Buffer.empty();
+    return put(out,key(a,2,0)).freeze();
+}
+fn values(a:f64,b:f64)->Values{return Values{left:a,right:b};}
+fn project(p:Values)->f64{return p.left;}
+fn copy(a:f64,b:f64)->f64{return project(values(a,b));}"#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let mut js = lower(&module).unwrap().javascript;
+    assert_eq!(workers(&js), 2);
+    for i in [2, 3, 11] {
+        let body = function(&js, i);
+        assert!(body.contains("__record"), "{body}");
+        assert!(
+            !body.contains("__fn0(") && !body.contains("__fn9("),
+            "{body}"
+        );
+    }
+    for i in [5, 6, 8] {
+        let body = function(&js, i);
+        assert!(body.contains("__fn0("), "{body}");
+    }
+    js.push_str(
+        r#"
+import strict from 'node:assert/strict';
+const reads=[], h={
+ get first(){reads.push(1);return 2},get second(){reads.push(2);return 3},
+ get unused(){reads.push(3);return 9},get flag(){reads.push(4);return true}
+};
+strict.equal(__fn2(h),12);
+strict.deepEqual(reads,[1,2,3]);reads.length=0;
+strict.equal(__fn3(h),6);
+strict.deepEqual(reads,[1,2,3,4]);
+strict.throws(()=>__fn3({first:1,second:2,get unused(){throw Error('strict')},
+ get flag(){throw Error('too late')}}),/strict/);
+strict.deepEqual(__fn5(h),{x:3,y:6});
+strict.deepEqual(__fn6(2),{x:3,y:5});
+strict.deepEqual(__fn8(2),[3,5]);
+strict.deepEqual(__fn8(4294967295),[0,2]);
+const payload={F64Bits:'9218868437227409972'};
+strict.deepEqual(__fn11(payload,-0),payload);
+strict.ok(Object.is(__fn11(-0,payload),-0));"#,
+    );
+    run(&js);
+}
+
+#[test]
+fn scalar_record_argument_capacity_preserves_ordinary_calls() {
+    let mut source = String::from(
+        "module many_fields;record Key { x:u32,y:u32, }
+         fn key(v:u32)->Key{return Key{x:v,y:v+1};}",
+    );
+    for i in 0..35 {
+        source.push_str(&format!(
+            "fn read{i}(k:Key)->u32{{return k.x+k.y+{i};}}
+             fn use{i}(v:u32)->u32{{return read{i}(key(v));}}"
+        ));
+    }
+    let module = CheckedModule::from_source(parse(&source).unwrap()).unwrap();
+    let mut js = lower(&module).unwrap().javascript;
+    assert_eq!(workers(&js), 32);
+    js.push_str("\nimport strict from 'node:assert/strict';\n");
+    for i in 0..35 {
+        let index = 2 * i + 2;
+        let body = function(&js, index);
+        assert_eq!(body.contains("__fn0("), i >= 32, "{body}");
+        assert_eq!(body.contains("__record"), i < 32, "{body}");
+        js.push_str(&format!("strict.equal(__fn{index}(4),{});\n", i + 9));
+    }
+    run(&js);
+}

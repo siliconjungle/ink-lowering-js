@@ -15,6 +15,9 @@ pub(super) struct LocalValues {
     // LocalValues follows the current invocation and optional-emission rollback.
     double_numbers: BTreeSet<String>,
     records: BTreeMap<String, super::Fields>,
+    // Only evaluated scalar literals and their lexical bindings from
+    // private argument expansion. Every entry is charged to worker work.
+    arguments: BTreeSet<String>,
     record_bytes: usize,
 }
 
@@ -76,6 +79,12 @@ impl LocalValues {
     }
     pub fn slots(&self, value: &str) -> Option<super::Fields> {
         self.records.get(value).cloned()
+    }
+    pub fn mark_argument(&mut self, value: &str) {
+        self.arguments.insert(value.to_owned());
+    }
+    pub fn argument(&self, value: &str) -> bool {
+        self.arguments.contains(value)
     }
     pub fn field(&self, value: &str, name: &str) -> Option<String> {
         self.records
@@ -251,6 +260,22 @@ impl Outlines {
             ..Self::default()
         }
     }
+    pub fn can_expand(&self) -> bool {
+        self.tasks.len() < 32 && self.work < 16_384 && self.emitted + self.reserved < 262_144
+    }
+    pub fn available(&self, index: usize) -> bool {
+        self.can_expand() && !self.blocked.contains(&index)
+    }
+    pub fn reserve_argument(&mut self, nodes: usize) -> bool {
+        if self.work + nodes > 16_384 { return false; }
+        self.work += nodes;
+        true
+    }
+    pub fn charge_argument(&mut self, bytes: usize) -> bool {
+        if self.emitted + self.reserved + bytes > 262_144 { return false; }
+        self.emitted += bytes;
+        true
+    }
 }
 
 fn shape(
@@ -260,6 +285,7 @@ fn shape(
     args: &mut Vec<String>,
     work: &mut usize,
     depth: usize,
+    constants: bool,
 ) -> Option<Shape> {
     if *work == 0 || depth > 8 {
         return None;
@@ -277,7 +303,7 @@ fn shape(
                         .iter()
                         .map(|(n, t)| {
                             let v = &known.iter().find(|(f, _)| f == n)?.1;
-                            Some((n.clone(), shape(e, v, t, args, work, depth + 1)?))
+                            Some((n.clone(), shape(e, v, t, args, work, depth + 1, constants)?))
                         })
                         .collect::<Option<Vec<_>>>()?;
                     return Some(Shape::Record(fs));
@@ -285,7 +311,7 @@ fn shape(
             }
         }
     }
-    if let Some(literal) = e.local_values.literals.get(value) {
+    if let Some(literal) = e.local_values.literals.get(value).filter(|_| constants) {
         return Some(Shape::Constant(literal.clone(), ty.clone()));
     }
     let slot = args.len();
@@ -310,11 +336,14 @@ pub(super) fn call(
     }
     let mut args = vec![];
     let mut work = 512;
+    // A caller with an expanded producer should share its worker across
+    // distinct scalar values (including different literal arguments).
+    let constants = !actuals.iter().any(|v| e.local_values.argument(v));
     let shapes = f
         .params
         .iter()
         .zip(actuals)
-        .map(|((_, t), v)| shape(e, v, t, &mut args, &mut work, 0))
+        .map(|((_, t), v)| shape(e, v, t, &mut args, &mut work, 0, constants))
         .collect::<Option<Vec<_>>>()?;
     if !shapes.iter().any(|s| matches!(s, Shape::Record(_))) {
         return None;

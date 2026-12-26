@@ -3,7 +3,7 @@
 use super::{Emitter, Env, ExprUse};
 use ink_core::{analysis, recursion, syntax::*};
 
-fn scalar(t: &Type) -> bool {
+pub(super) fn scalar(t: &Type) -> bool {
     matches!(t, Type::Unit | Type::Bool | Type::U32 | Type::I32 | Type::U64 | Type::F32 | Type::F64)
 }
 
@@ -117,6 +117,17 @@ pub(super) fn call(e: &mut Emitter<'_>, f: &Function, actuals: &[String]) -> Opt
     }
     let nodes = analysis::node_count(&f.body, e.inline_nodes.min(512))?;
     e.inline_nodes -= nodes;
+    expand(e, f, actuals, false)
+}
+
+/// Scalar-record workers can receive the evaluated fields of a private
+/// constructor. Its expansion shares their work and source limits, leaving
+/// the independent ordinary helper quotas unchanged.
+pub(super) fn argument(e: &mut Emitter<'_>, f: &Function, actuals: &[String]) -> Option<String> {
+    expand(e, f, actuals, true)
+}
+
+fn expand(e: &mut Emitter<'_>, f: &Function, actuals: &[String], argument: bool) -> Option<String> {
     let start = e.lines.len();
     let callbacks = e.callbacks.len();
     let equality = e.equality.clone();
@@ -154,8 +165,17 @@ pub(super) fn call(e: &mut Emitter<'_>, f: &Function, actuals: &[String]) -> Opt
     e.budget = budget;
     let bytes = e.lines.len() - start + result.as_ref().map_or(0, |value| value.len());
     if let Ok(value) = result {
-        if bytes <= 65_536 && bytes <= e.inline_source {
-            e.inline_source -= bytes;
+        let accepted = bytes <= 65_536 && if argument {
+            e.local_values.slots(&value).is_some() && e.outlines.charge_argument(bytes)
+        } else {
+            bytes <= e.inline_source
+        };
+        if accepted {
+            if argument {
+                e.local_values.mark_argument(&value);
+            } else {
+                e.inline_source -= bytes;
+            }
             e.local_values.enabled = local_values.enabled;
             return Some(value);
         }
