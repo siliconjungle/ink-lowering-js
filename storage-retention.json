@@ -2,6 +2,10 @@
   "schema": 1,
   "keep": [
     {
+      "path": "tests/hot_carriers.rs",
+      "reason": "Compare specialised numeric and transfer-buffer operations against the interpreter, including nested stores and exceptional inputs."
+    },
+    {
       "path": "tests/utf8_access.rs",
       "reason": "Compare generated string access with the Ink interpreter and detect temporary ASCII encodings."
     },

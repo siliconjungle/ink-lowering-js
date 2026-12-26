@@ -573,7 +573,9 @@ impl Emitter<'_> {
         }
     }
     fn arithmetic(&self, op: &str, a: &str, b: &str, t: &Type) -> String {
-        if self.native_f32 && *t == Type::F32 {
+        if *t == Type::F64 {
+            format!("({} {op} {})", self.local_values.double_number(a), self.local_values.double_number(b))
+        } else if self.native_f32 && *t == Type::F32 {
             let number = |v: &str| if self.f32_numbers.contains(v) { v.to_owned() } else { format!("__nfNumber({v})") };
             format!("Math.fround({} {op} {})", number(a), number(b))
         } else { arithmetic(op,a,b,t) }
@@ -1636,7 +1638,7 @@ impl Emitter<'_> {
                             else { format!("{}({v})", if self.native_f32 {"__nfNumber"} else {"__float"}) };
                         (number(&av), number(&bv))
                     } else if at==Type::F64 {
-                        (format!("__dfNumber({av})"),format!("__dfNumber({bv})"))
+                        (self.local_values.double_number(&av), self.local_values.double_number(&bv))
                     } else {
                         (av, bv)
                     };
@@ -1652,7 +1654,8 @@ impl Emitter<'_> {
                 let first=ink_core::primitives::input_type(n,args.first(),|a|self.infer(a,env,None))?;
                 let (params,_)=ink_core::primitives::signature(n,first.as_ref())?;
                 let values=args.iter().zip(params).map(|(a,t)|self.expr(a,env,Some(&t))).collect::<LangResult<Vec<_>>>()?;
-                crate::primitives::expression(n,&values,first.as_ref(),self.native_f32)?
+                crate::primitives::expression_with_double(n, &values, first.as_ref(), self.native_f32,
+                    |value| self.local_values.double_number(value))?
             }
             Expr::Call(n, args) if ["vec2", "vec3", "vec4"].contains(&n.as_str()) => {
                 let Type::Vector(inner, _) = &t else {
@@ -1935,6 +1938,16 @@ impl Emitter<'_> {
                     "contains" => format!("({xv}).has({kv})"),
                     "keys" | "values" => format!("__mapEntries({xv}, {})", n == "keys"),
                     "freeze" => format!("{xv}.freeze()"),
+                    // The private Buffer methods return the same receiver and
+                    // retain their bounds, range detach and float promotion.
+                    // Map.remove still needs the wrapper to return the owner.
+                    "set" if matches!(xt, Type::Buffer(_)) => {
+                        let v = self.expr(&args[1], env, Some(value))?;
+                        format!("{xv}.set({kv},{v})")
+                    }
+                    "push" | "pop" | "truncate" if matches!(xt, Type::Buffer(_)) => {
+                        format!("{xv}.{n}({kv})")
+                    }
                     "set" => format!(
                         "__tempSet({xv},{kv},{},{})",
                         self.expr(&args[1], env, Some(value))?,
