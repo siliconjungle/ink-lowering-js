@@ -64,7 +64,7 @@ impl<'a> Bridges<'a> {
                 if self.elisions.contains(n) {
                     self.convert(&fields[0].1,"value",native)?
                 } else {
-                    let fields=fields.iter().map(|(field,t)|Ok(format!("[{}]:{}",quote(field),self.convert(t,&format!("value[{}]",quote(field)),native)?))).collect::<LangResult<Vec<_>>>()?;
+                    let fields=fields.iter().map(|(field,t)|Ok(format!("{}:{}",super::record_key(field),self.convert(t,&format!("value[{}]",quote(field)),native)?))).collect::<LangResult<Vec<_>>>()?;
                     format!("({{{}}})",fields.join(","))
                 }
             }

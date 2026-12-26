@@ -2,6 +2,46 @@
   "schema": 1,
   "keep": [
     {
+      "path": "src/constructors.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/helper_inline.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/owned_values.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/prepared.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/scalar_records.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/state.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/state_capture.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/state_float.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/value_capture.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
+      "path": "src/wire_values.rs",
+      "reason": "JavaScript lowering for Ink values with static field names."
+    },
+    {
       "path": "tests/hot_carriers.rs",
       "reason": "Compare specialised numeric and transfer-buffer operations against the interpreter, including nested stores and exceptional inputs."
     },

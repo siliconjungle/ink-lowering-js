@@ -127,9 +127,9 @@ impl WireValues {
                 }
                 let mut fields = Vec::new();
                 for field in ty["fields"].as_array().ok_or("wire fields")? {
-                    let key = quote(field["name"].as_str().ok_or("wire field name")?);
+                    let key = super::record_key(field["name"].as_str().ok_or("wire field name")?);
                     let next = self.compile(&field["type"], named, true)?;
-                    fields.push(format!("[{key}]:{next}(reader)"));
+                    fields.push(format!("{key}:{next}(reader)"));
                 }
                 format!("const value={{{}}};", fields.join(","))
             }

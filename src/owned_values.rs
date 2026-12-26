@@ -55,10 +55,11 @@ impl<'a> OwnedValues<'a> {
             "record" => {
                 let mut fields = Vec::new();
                 for field in ty["fields"].as_array().ok_or("owned record fields")? {
-                    let label = quote(field["name"].as_str().ok_or("owned field name")?);
+                    let key = field["name"].as_str().ok_or("owned field name")?;
+                    let label = quote(key);
                     let next = self.compile(&field["type"])?;
                     let input=if ty["name"].as_str().is_some_and(|n|self.elisions.contains(n)){"value".into()}else{format!("value[{label}]")};
-                    fields.push(format!("[{label}]:{next}({input},budget,depth+1)"));
+                    fields.push(format!("{}:{next}({input},budget,depth+1)",super::record_key(key)));
                 }
                 (4, format!("return {{{}}};", fields.join(",")))
             }

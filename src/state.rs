@@ -254,7 +254,7 @@ impl StateEmitter<'_> {
                         .find(|(f, _)| f == k)
                         .ok_or("record field")?
                         .1;
-                    fields.push(format!("[{}]:{}", quote(k), self.expr(e, env, Some(ft))?))
+                    fields.push(format!("{}:{}", super::record_key(k), self.expr(e, env, Some(ft))?))
                 }
                 format!("({{{}}})", fields.join(","))
             }

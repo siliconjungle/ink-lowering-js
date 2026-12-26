@@ -91,10 +91,11 @@ impl<'a> Captures<'a> {
                 let fs=ty["fields"].as_array().ok_or("capture fields")?;
                 let mut checks=String::new();let mut fields=vec![];
                 for field in fs {
-                    let label=quote(field["name"].as_str().ok_or("capture field name")?);
+                    let key=field["name"].as_str().ok_or("capture field name")?;
+                    let label=quote(key);
                     checks.push_str(&format!("if(!Object.hasOwn(value,{label})){{{bad}}}"));
                     let next=self.compile(&field["type"],named)?;
-                    fields.push(format!("[{label}]:{next}(value[{label}],budget,depth+1)"));
+                    fields.push(format!("{}:{next}(value[{label}],budget,depth+1)",super::record_key(key)));
                 }
                 let elided=ty["name"].as_str().is_some_and(|n|self.elisions.contains(n));
                 let output=if elided {

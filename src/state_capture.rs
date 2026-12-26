@@ -67,7 +67,8 @@ impl<'a> Captures<'a> {
                 let fields = ty["fields"].as_array().ok_or("state input record fields")?;
                 let mut tests = Vec::new();let mut owned = Vec::new();let mut capture = String::new();
                 for (i,field) in fields.iter().enumerate() {
-                    let label = quote(field["name"].as_str().ok_or("state input field name")?);
+                    let key = field["name"].as_str().ok_or("state input field name")?;
+                    let label = quote(key);
                     tests.push(format!("!Object.hasOwn(value,{label})"));
                     let result = format!("field{i}");
                     if let Some(code) = Self::scalar(&field["type"], &format!("value[{label}]"), &result, "depth+1") {
@@ -76,8 +77,7 @@ impl<'a> Captures<'a> {
                         let next = self.compile(&field["type"])?;
                         capture.push_str(&format!("const {result}={next}(value[{label}],budget,depth+1,maxDepth);"));
                     }
-                    // Computed properties preserve an ordinary own __proto__ field.
-                    owned.push(format!("[{label}]:{result}"));
+                    owned.push(format!("{}:{result}",super::record_key(key)));
                 }
                 let required = if tests.is_empty() { String::new() } else { format!("||{}", tests.join("||")) };
                 let output=if ty["name"].as_str().is_some_and(|n|self.elisions.contains(n)) {"field0".into()} else {format!("{{{}}}",owned.join(","))};

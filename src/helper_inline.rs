@@ -67,7 +67,7 @@ pub(super) fn choose_record(
             fields
                 .iter()
                 .zip(locals)
-                .map(|(field, value)| format!("[{}]:{value}", super::quote(field)))
+                .map(|(field, value)| format!("{}:{value}", super::record_key(field)))
                 .collect::<Vec<_>>()
                 .join(",")
         ))

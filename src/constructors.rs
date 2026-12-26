@@ -65,8 +65,8 @@ impl<'a> Constructors<'a> {
                             .iter()
                             .enumerate()
                             .map(|(i, f)| Ok(format!(
-                                "[{}]:values[{i}]",
-                                quote(f["name"].as_str().ok_or("constructor field name")?)
+                                "{}:values[{i}]",
+                                super::record_key(f["name"].as_str().ok_or("constructor field name")?)
                             )))
                             .collect::<LangResult<Vec<_>>>()?
                             .join(",")

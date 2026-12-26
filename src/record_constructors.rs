@@ -65,7 +65,7 @@ pub(super) fn construct(e: &mut Emitter<'_>, name: &str, fields: &[(String, Expr
             let field_type = &schema.iter().find(|(key, _)| key == field).ok_or("record constructor field missing")?.1;
             let value = if e.native_f32 && !e.captured_f32 && *field_type == Type::F32 { format!("__nfValue({value})") } else { value };
             let value = format!("(mask{}&{})!==0?changes[cursor++]():{value}",index/32,1u32<<(index%32));
-            values.push(format!("[{}]:{value}", quote(field)));
+            values.push(format!("{}:{value}", super::record_key(field)));
         }
         let definition = format!("function __recordConstruct{id}({}){{let cursor=0;return ({{{}}});}}\n", args.join(","), values.join(","));
         // New template work is charged once; ordinary call/override emission

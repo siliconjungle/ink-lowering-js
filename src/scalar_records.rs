@@ -215,7 +215,7 @@ impl Shape {
             Self::Record(fs) => format!(
                 "({{{}}})",
                 fs.iter()
-                    .map(|(n, s)| format!("[{}]:{}", super::quote(n), s.rebuild(vars)))
+                    .map(|(n, s)| format!("{}:{}", super::record_key(n), s.rebuild(vars)))
                     .collect::<Vec<_>>()
                     .join(",")
             ),

@@ -59,8 +59,8 @@ impl Shape {
                 serde_json::to_string(&input.path).unwrap()),
             Self::Value(found) => eligibility(found),
             Self::Record(fields) => {
-                let fields = fields.iter().map(|(name,value)| format!("[{}]:{}",
-                    serde_json::to_string(name).unwrap(),value.mask(plan,emitter)))
+                let fields = fields.iter().map(|(name,value)| format!("{}:{}",
+                    super::record_key(name),value.mask(plan,emitter)))
                     .collect::<Vec<_>>().join(",");
                 format!("{{all:{},fields:{{{fields}}}}}",eligibility(&self.origins()))
             }

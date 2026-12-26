@@ -44,6 +44,83 @@ fn node(files:&[(&str,&str)],script:&str){
 }
 
 #[test]
+fn static_record_keys_keep_index_order_escaped_names_and_own_data_properties() {
+    // The lower-level key writer also receives schema labels. Exercise names
+    // beyond Ink's bare identifier syntax, including canonical array indexes.
+    let fields = [
+        "plain", "10", "2", "01", "0", "4294967295", "4294967294", "-0",
+        "1e3", "constructor", "__proto__", "prototype", "toString", "class", "",
+        "comma,:]", "quote\"\\\n", "雪", "__proto__suffix",
+    ].map(String::from);
+    let names = serde_json::to_string(&fields).unwrap();
+    let locals = (0..fields.len()).map(|i| format!("v{i}")).collect::<Vec<_>>();
+    let literal = fields.iter().zip(&locals)
+        .map(|(key,local)| format!("{}:{local}",record_key(key)))
+        .collect::<Vec<_>>().join(",");
+    let expression = format!("({{{literal}}})");
+    assert_eq!(record_literal_fields(&expression,&fields),Some(locals));
+    assert_eq!(record_literal_fields("({\"x\":v1,})",&["x".into()]),None);
+    assert_eq!(record_literal_fields("({\"x\":v1.y})",&["x".into()]),None);
+    let entries = fields.iter().enumerate()
+        .map(|(i,key)|format!("{}:read({i})",record_key(key)))
+        .collect::<Vec<_>>().join(",");
+    assert!(entries.starts_with(r#""plain":read(0),"10":read(1),"2":read(2)"#));
+    assert_eq!(entries.matches(r#"["__proto__"]:"#).count(),1);
+    assert!(!entries.contains(r#"["constructor"]:"#));
+    let module = format!("export const names={names}; export function make(read){{return {{{entries}}};}}");
+    node(&[("keys.mjs",&module)],r#"
+import assert from 'node:assert/strict';
+import {names,make} from './keys.mjs';
+const values=names.map(key=>({key})),seen=[];
+const actual=make(i=>{seen.push(names[i]);return values[i];});
+const expected=Object.fromEntries(names.map((key,i)=>[key,values[i]]));
+assert.deepEqual(seen,names);
+assert.equal(Object.getPrototypeOf(actual),Object.prototype);
+assert.deepEqual(Reflect.ownKeys(actual),Reflect.ownKeys(expected));
+assert.deepEqual(Object.keys(actual).slice(0,4),['0','2','10','4294967294']);
+for(const [i,key] of names.entries()){
+  assert.equal(actual[key],values[i]);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(actual,key),
+    {value:values[i],enumerable:true,configurable:true,writable:true});
+}
+"#);
+}
+
+#[test]
+fn static_record_keys_preserve_spread_reads_and_proto_in_both_emitters() {
+    let source = r#"module labels;
+record R{stamp:u32,constructor:u32,__proto__:u32,toString:u32,prototype:u32,hasOwnProperty:u32,}
+fn patch(x:R,y:R)->R{return R{..x,stamp:y.stamp};}"#;
+    let ordinary = emit(source,false);
+    let shared = emit(source,true);
+    assert!(ordinary.javascript.contains(r#""constructor":v"#));
+    assert!(shared.javascript.contains(r#""constructor":(mask"#));
+    for js in [&ordinary.javascript,&shared.javascript] {
+        assert!(js.contains(r#"["__proto__"]:"#));
+        assert!(!js.contains(r#"["constructor"]:"#));
+    }
+    node(&[("ordinary.mjs",&ordinary.javascript),("shared.mjs",&shared.javascript)],r#"
+import assert from 'node:assert/strict';
+import * as ordinary from './ordinary.mjs';
+import * as shared from './shared.mjs';
+const names=['stamp','constructor','__proto__','toString','prototype','hasOwnProperty'];
+for(const api of [ordinary,shared]){
+  const seen=[],base={},over={};
+  Object.defineProperty(over,'stamp',{get(){seen.push('override');return 99;}});
+  Object.defineProperty(base,'stamp',{get(){throw Error('shadowed field read');}});
+  for(let i=1;i<names.length;i++)Object.defineProperty(base,names[i],
+    {get(){seen.push(names[i]);return i;}});
+  const result=api.functions.patch(base,over);
+  assert.deepEqual(seen,['override',...names.slice(1)]);
+  assert.equal(Object.getPrototypeOf(result),Object.prototype);
+  assert.deepEqual(Reflect.ownKeys(result),names);
+  for(const [i,name] of names.entries())assert.deepEqual(Object.getOwnPropertyDescriptor(result,name),
+    {value:i||99,writable:true,enumerable:true,configurable:true});
+}
+"#);
+}
+
+#[test]
 fn shared_record_construction_keeps_getter_order_unknown_fields_prototypes_and_retries(){
  let source="module records;record R{a:u32,b:u32,__proto__:u32,c:u32,d:u32,e:u32,f:u32,g:u32,}fn update(x:R,y:R)->R{return R{a:x.a,b:x.b,__proto__:x.__proto__,c:y.c,d:x.d,e:x.e,f:x.f,g:x.g};}";
  let old=emit(source,false);let new=emit(source,true);

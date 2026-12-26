@@ -78,6 +78,16 @@ pub(crate) fn word_expression(name: &str, a: &str, b: &str, t: &Type) -> String 
 fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
+// Known field names can be part of the literal's static shape. Only
+// "__proto__": value has special syntax (a prototype setter). Keep that
+// key computed to create the ordinary own data property Ink requires.
+fn record_key(name: &str) -> String {
+    if name == "__proto__" {
+        r#"["__proto__"]"#.to_owned()
+    } else {
+        quote(name)
+    }
+}
 // Decimal literals round-trip finite binary64 values, including signed zero.
 // NaN payloads still need the immutable raw-bit carrier; a JS NaN cannot retain
 // every signaling/quiet payload through the host representation.
@@ -444,20 +454,22 @@ struct Emitter<'a> {
 }
 /// Fields of an emitted record literal whose values are all plain locals.
 fn record_literal_fields(value: &str, fields: &[String]) -> Option<Vec<String>> {
-    let inner = value.strip_prefix("({")?.strip_suffix("})")?;
-    let parts: Vec<&str> = if inner.is_empty() { vec![] } else { inner.split(',').collect() };
-    if parts.len() != fields.len() {
-        return None;
+    let mut rest = value.strip_prefix("({")?.strip_suffix("})")?;
+    let mut locals = Vec::with_capacity(fields.len());
+    for (i, field) in fields.iter().enumerate() {
+        if i != 0 {
+            rest = rest.strip_prefix(',')?;
+        }
+        // Consume the exact quoted name before looking for a separator.
+        rest = rest.strip_prefix(&record_key(field))?.strip_prefix(':')?;
+        let (local, tail) = rest.split_at(rest.find(',').unwrap_or(rest.len()));
+        if local.len() < 2 || !local.starts_with('v') || !local[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        locals.push(local.to_owned());
+        rest = tail;
     }
-    parts
-        .iter()
-        .zip(fields)
-        .map(|(part, field)| {
-            let local = part.strip_prefix(&format!("[{}]:", quote(field)))?;
-            (local.starts_with('v') && local[1..].bytes().all(|b| b.is_ascii_digit()) && local.len() > 1)
-                .then(|| local.to_owned())
-        })
-        .collect()
+    rest.is_empty().then_some(locals)
 }
 impl Emitter<'_> {
     /// Checked records can keep one local per field, including affine buffer
@@ -529,7 +541,7 @@ impl Emitter<'_> {
         let components = &self.split[logical];
         format!(
             "({{{}}})",
-            components.iter().map(|(f, c)| format!("[{}]:{}", quote(f), if self.split.contains_key(c) {self.rebuild(c)} else {c.clone()})).collect::<Vec<_>>().join(",")
+            components.iter().map(|(f, c)| format!("{}:{}", record_key(f), if self.split.contains_key(c) {self.rebuild(c)} else {c.clone()})).collect::<Vec<_>>().join(",")
         )
     }
     /// Start a loop over a split state: one mutable local per field.
@@ -1488,7 +1500,7 @@ impl Emitter<'_> {
                     let value = self.expr(expr, env, Some(ft))?;
                     let value = self.lexical_value(&value,ft);
                     slots.push((field.clone(),value.clone()));
-                    values.push(format!("[{}]:{}", quote(field), if self.split.contains_key(&value) {self.rebuild(&value)} else {value}));
+                    values.push(format!("{}:{}", record_key(field), if self.split.contains_key(&value) {self.rebuild(&value)} else {value}));
                 }
                 let value = format!("({{{}}})", values.join(","));
                 self.local_values.record(&value, slots.into());
@@ -2915,9 +2927,7 @@ fn record_shapes(p: &Program, elisions: &BTreeSet<String>, inputs: &[Value]) -> 
             let text = quote(name)?;
             let comma = if i == 0 { "" } else { "," };
             locals.push_str(&format!("{}c{i}=c[{i}]", if i == 0 { "const " } else { "," }));
-            // `"__proto__":` in a literal sets the prototype; the computed
-            // form defines an own property, as the generic converter does.
-            let property = if *name == "__proto__" { format!("[{text}]") } else { text.clone() };
+            let property = record_key(name);
             body.push_str(&format!("{comma}{property}:c{i}(value[{text}],context)"));
             reads.push_str(&format!("{}v{i}=value[{text}],r{i}=c{i}(v{i},context)", if i == 0 { "const " } else { "," }));
             same.push_str(&format!("{}r{i}===v{i}", if i == 0 { "" } else { "&&" }));
