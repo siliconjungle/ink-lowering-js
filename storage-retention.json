@@ -2,6 +2,14 @@
   "schema": 1,
   "keep": [
     {
+      "path": "src/primitives.rs",
+      "reason": "Primitive lowering and private byte-fold selection."
+    },
+    {
+      "path": "src/values.mjs",
+      "reason": "Validated word-list result copying and state ownership."
+    },
+    {
       "path": "src/field_arguments.rs",
       "reason": "Private record expansion for direct field consumers."
     },

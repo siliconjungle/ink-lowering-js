@@ -143,6 +143,68 @@ strict.deepEqual(instance.invoke_json('remaining',[]).result,[5]);"#,
 }
 
 #[test]
+fn state_word_lists_preserve_validation_memoization_and_detachment() {
+    let source = r#"module state_words;
+record Pair { left:List<u32>, right:List<u32>, }
+query twice(xs:List<u32>)->Pair{return Pair{left:xs,right:xs};}
+query signed(xs:List<i32>)->List<i32>{return xs;}"#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    for mut js in [
+        lower(&module).unwrap().javascript,
+        lower_application(&module).unwrap(),
+    ] {
+        js.push_str(
+            r#"
+import strict from 'node:assert/strict';
+const instance=createState();
+const twice=instance.bind('twice',{resultOnly:true});
+// No host array (including a Proxy or Array subclass) reaches the private
+// word copy without the original ordered reads and element checks.
+const reads=[];
+const original=[0,4294967295,42];
+const input=new Proxy(original,{
+  get(o,k){
+    if(k==='slice'||k==='constructor'||k===Symbol.iterator)throw Error('host copy hook');
+    if(k!=='length')reads.push(k);
+    return o[k];
+  }
+});
+const token=instance.prepare('twice',[input]);
+strict.deepEqual(reads,['0','1','2']);
+original.fill(4);
+const a=instance.invokePrepared(token).result;
+strict.deepEqual(a.left,[0,4294967295,42]);
+strict.strictEqual(a.left,a.right);
+a.left[0]=77;
+const b=instance.invokePrepared(token).result;
+strict.notStrictEqual(a.left,b.left);
+strict.deepEqual(b.left,[0,4294967295,42]);
+strict.strictEqual(b.left,b.right);
+strict.deepEqual(twice(input).left,[4,4,4]);
+strict.deepEqual(reads,['0','1','2','0','1','2']);
+const sparse=[1,,,4];
+for(const invalid of [sparse,[1,undefined],[1,-1],[1,4294967296],[1,1.5]]){
+  strict.throws(()=>twice(invalid),/invalid u32/);
+  strict.throws(()=>instance.prepare('twice',[invalid]),/invalid u32/);
+}
+const tiny=instance.bind('twice',{inputLimits:{nodes:2}});
+strict.throws(()=>tiny([1,2]),/resource limit/);
+const words=Int32Array.of(-2147483648,2147483647);
+const signed=instance.invoke_json('signed',[words]).result;
+strict.deepEqual(signed,[-2147483648,2147483647]);
+signed[0]=0;
+strict.equal(words[0],-2147483648);
+strict.throws(()=>instance.invoke_json('signed',[[2147483648]]),/invalid i32/);
+// Non-Array internal carriers still need a detached ordinary Array.
+const out=__stateResult({kind:'vector',size:2,element:{kind:'i32'}});
+strict.deepEqual(out(words),[-2147483648,2147483647]);
+"#,
+        );
+        run(&js);
+    }
+}
+
+#[test]
 fn only_immediate_split_updates_merge_selected_record_fields() {
     let source = r#"module branch_updates;
 record Pair { a:u32,b:u32, }

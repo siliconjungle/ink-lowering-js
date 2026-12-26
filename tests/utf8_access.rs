@@ -9,8 +9,17 @@ use std::{
 fn byte_access_and_slices_follow_the_interpreter_without_encoding_ascii() {
     let program = parse(
         r#"module bytes;
+record Probe { text:String, index:u32, hit:u32, miss:u32, }
 pub fn at(s:String,i:u32)->Option<u32>{return string_byte_at(s,i);}
-pub fn cut(s:String,a:u32,b:u32)->Option<String>{return string_slice(s,a,b);}"#,
+pub fn cut(s:String,a:u32,b:u32)->Option<String>{return string_slice(s,a,b);}
+pub fn folded(s:String,i:u32)->u32{return string_byte_at(s,i).fold(fn(n)=>n,fn(unit)=>999);}
+pub fn stored(s:String,i:u32)->u32{
+    let b=string_byte_at(s,i);
+    return b.fold(fn(n)=>n,fn(unit)=>999);
+}
+pub fn observe(p:Probe)->u32{
+    return string_byte_at(p.text,p.index).fold(fn(n)=>n+p.hit,fn(unit)=>p.miss);
+}"#,
     )
     .unwrap();
     let checked = CheckedModule::from_source(program.clone()).unwrap();
@@ -35,6 +44,8 @@ pub fn cut(s:String,a:u32,b:u32)->Option<String>{return string_slice(s,a,b);}"#,
             .collect::<Vec<_>>();
         for &i in &indices {
             add("at", json!([s, i]));
+            add("folded", json!([s, i]));
+            add("stored", json!([s, i]));
             for &j in &indices {
                 add("cut", json!([s, i, j]));
             }
@@ -45,6 +56,17 @@ pub fn cut(s:String,a:u32,b:u32)->Option<String>{return string_slice(s,a,b);}"#,
     add("cut", json!([long, 2046, 2049]));
 
     let mut js = ink_lowering_js::lower(&checked).unwrap().javascript;
+    for (id, direct) in [(0, false), (2, true), (3, false), (4, true)] {
+        let body = js
+            .split_once(&format!("function __fn{id}("))
+            .unwrap()
+            .1
+            .split("\nfunction ")
+            .next()
+            .unwrap();
+        assert_eq!(body.contains("__ink_byte_value("), direct, "{body}");
+        assert_eq!(body.contains("__ink_byte_at("), !direct, "{body}");
+    }
     js.push_str("\nimport strict from 'node:assert/strict';\n");
     js.push_str("const cases=");
     js.push_str(&serde_json::to_string(&cases).unwrap());
@@ -59,6 +81,27 @@ for(const [name,args,expected] of cases){
   const before=[encodes,decodes];
   strict.deepEqual(call(name,args),expected);
   if(ascii)strict.deepEqual([encodes,decodes],before);
+}
+// Trusted entry points may see malformed indices. The same payload and
+// fallback must be observed whether or not the Option escapes its call.
+for(const s of ["a\0","é","🖋",String.fromCharCode(0xd800)]){
+  const bytes=new TextEncoder().encode(s);
+  const ascii=/^[\x00-\x7f]*$/.test(s);
+  for(const i of [-1,-0,0.5,1.5,NaN,Infinity,4294967296]){
+    const boxed=__fn0(s,i);
+    strict.deepEqual(boxed,i<bytes.length?{Some:ascii?s.charCodeAt(i):bytes[i]}:{None:null});
+    const expected=Object.hasOwn(boxed,'Some')?boxed.Some:999;
+    strict.equal(__fn2(s,i),expected);
+    strict.equal(__fn3(s,i),expected);
+  }
+}
+for(const [i,answer,arm] of [[1,170,'hit'],[2,9,'miss']]){
+  const reads=[];
+  const p=new Proxy({text:'é',index:i,hit:1,miss:9},{
+    get(o,k){reads.push(k);return o[k];}
+  });
+  strict.equal(__fn4(p),answer);
+  strict.deepEqual(reads,['text','index',arm]);
 }
 "#,
     );

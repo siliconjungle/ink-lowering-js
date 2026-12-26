@@ -2224,13 +2224,26 @@ impl Emitter<'_> {
                 ) =>
             {
                 let xt = self.infer(xs, env, None)?;
-                // Only the immediate fold of a fixed-width conversion can
-                // consume a private payload. Keep the entire receiver's
-                // evaluation at its original position and charge it normally.
-                let direct = method == "fold"
-                    && matches!(xs.as_ref(), Expr::Call(n, _) if primitives::checked_integer(n))
-                    && !self.equality.sums.contains_type(self.p, &xt)?;
-                let usage = if direct { ExprUse::FoldInteger } else { ExprUse::Value };
+                // Only an immediate fold can consume the private integer
+                // payload. Keep the receiver's evaluation in place and charge
+                // it normally. An escaping Option still needs its regular ABI.
+                let absent = match xs.as_ref() {
+                    Expr::Call(n, _) if method == "fold" && primitives::checked_integer(n) => {
+                        Some("undefined")
+                    }
+                    Expr::Call(n, _) if method == "fold" && n == "string_byte_at" => Some("null"),
+                    _ => None,
+                };
+                let direct = if absent.is_some() && self.equality.sums.contains_type(self.p, &xt)? {
+                    None
+                } else {
+                    absent
+                };
+                let usage = if direct.is_some() {
+                    ExprUse::FoldInteger
+                } else {
+                    ExprUse::Value
+                };
                 let value = self.expr_carrier(xs, env, None, usage)?;
                 let value=self.equality.sums.view_type(self.p,&xt,&value)?;
                 let value = self.bind(&value);
@@ -2241,8 +2254,8 @@ impl Emitter<'_> {
                         _ => unreachable!(),
                     };
                     let out = self.fresh();
-                    let item = if direct {
-                        self.line(format!("let {out};if({value}!==undefined){{"));
+                    let item = if let Some(missing) = direct {
+                        self.line(format!("let {out};if({value}!=={missing}){{"));
                         value.clone()
                     } else {
                         self.line(format!(

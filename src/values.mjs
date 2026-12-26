@@ -388,7 +388,15 @@ function __stateResult(type){
    // the intermediate entry arrays; only __proto__ needs defineProperty.
    const plain=fields.every(([name])=>name!=='__proto__');
    return __ownedResult(plain?(value,context)=>{const result={};for(let i=0;i<fields.length;i++){const field=fields[i];result[field[0]]=field[1](value[field[0]],context);}return result;}:(value,context)=>Object.fromEntries(fields.map(([name,copy])=>[name,copy(value[name],context)])),fields.some(([,copy])=>copy.container),type);}
-  case 'list':case 'vector':{const copy=__stateResult(type.element),map=__mapper(type.element.kind);return __ownedResult((value,context)=>map(value,copy,context),copy.container,type);}
+  case 'list':case 'vector':{
+   const copy=__stateResult(type.element),map=__mapper(type.element.kind);
+   // State capture and the kernel both produce private dense arrays. Their
+   // words are public scalars already. Preserve the invocation's ownership
+   // memo and leave validation of borrowed input arrays on the element path.
+   if(map===__mapWords&&copy===__identity)
+    return __ownedResult((value,context)=>Array.isArray(value)?value.slice():map(value,copy,context),false,type);
+   return __ownedResult((value,context)=>map(value,copy,context),copy.container,type);
+  }
   case 'option':{const copy=__stateResult(type.element);return __ownedResult((value,context)=>Object.hasOwn(value,'Some')?{Some:copy(value.Some,context)}:{None:null},copy.container,type);}
   case 'result':{const ok=__stateResult(type.ok),err=__stateResult(type.error),key=typeof __sumSpecs==='undefined'?null:__sumKey(type),flat=key!==null&&__sumSpecs.has(key);return __ownedResult((value,context)=>{const v=flat?__sumView(key,value):value;return Object.hasOwn(v,'Ok')?{Ok:ok(v.Ok,context)}:{Err:err(v.Err,context)};},ok.container||err.container,type);}
   default:return __representation(type,true);

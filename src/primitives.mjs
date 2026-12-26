@@ -28,10 +28,17 @@ const __ink_ascii_literals=new Set(__ink_text);
 function __ink_ascii(s){
   return (s.length>=64&&__ink_ascii_literals.has(s))||!__ink_non_ascii.test(s);
 }
-function __ink_byte_at(s,i){
-  if(__ink_ascii(s))return i<s.length?{Some:s.charCodeAt(i)}:{None:null};
+// An immediate fold can branch on the byte without constructing an Option.
+// null distinguishes absence from a zero byte, and even from undefined
+// produced by a malformed trusted index on the UTF-8 view.
+function __ink_byte_value(s,i){
+  if(__ink_ascii(s))return i<s.length?s.charCodeAt(i):null;
   const b=__ink_bytes(s);
-  return i<b.length?{Some:b[i]}:{None:null};
+  return i<b.length?b[i]:null;
+}
+function __ink_byte_at(s,i){
+  const byte=__ink_byte_value(s,i);
+  return byte===null?{None:null}:{Some:byte};
 }
 function __ink_slice(s,a,z){
   if(a>z)return {None:null};
