@@ -15,6 +15,7 @@ pub use value_links::{LibraryEmission, LinkInput, lower_library};
 pub mod definition;
 pub mod portable_definition;
 mod state;
+mod named_types;
 mod record_constructors;
 mod state_capture;
 mod state_float;
@@ -2596,33 +2597,26 @@ fn lower_with_layout_inner(
     }
     let shapes = if helpers.contains("function __representationRaw") { record_shapes(p, elisions,if nested_inputs {&input_types}else{&[]})? } else { String::new() };
     javascript = emitter.equality.sums.source()+&format!("const __recordElisions=new Set({});\nconst __nativeF32={native_f32};\n",serde_json::to_string(elisions).map_err(|e|e.to_string())?) + &shapes + &helpers + &javascript;
-    let named = p
-        .records
-        .keys()
-        .map(|n| {
-            Ok((
-                n.clone(),
-                descriptor(&Type::Named(n.clone()), p, &mut BTreeSet::new())?,
-            ))
-        })
-        .collect::<LangResult<BTreeMap<_, _>>>()?;
-    javascript.push_str(&format!(
-        "const __namedTypes={};\n",
-        serde_json::to_string(&named).map_err(|e| e.to_string())?
-    ));
-    let state = if !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty() {
+    let (state_code, state) = if !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty() {
         let (code, metadata) = if let Some(layout) = layout {
             state::emit_with_sums(module, layout, elisions,&emitter.equality.sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
         } else {
             state::emit_with_sums(module, &ink_core::snapshot::layout(p)?, elisions,&emitter.equality.sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
         };
+        (code, Some(metadata))
+    } else {
+        (String::new(), None)
+    };
+    let named = named_types::collect(p, exports, state.as_ref())?;
+    javascript.push_str(&format!(
+        "const __namedTypes={};\n",
+        serde_json::to_string(&named).map_err(|e| e.to_string())?
+    ));
+    if state.is_some() {
         if let Some(bridge)=&state_floats {javascript.push_str(&bridge.source());}
         javascript.push_str(include_str!("snapshot.mjs"));
-        javascript.push_str(&code);
-        Some(metadata)
-    } else {
-        None
-    };
+        javascript.push_str(&state_code);
+    }
     if exports == Exports::Application {
         if !emitter.callbacks.is_empty() {
             javascript.push_str(include_str!("parallel.mjs"));
