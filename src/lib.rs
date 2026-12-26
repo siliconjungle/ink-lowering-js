@@ -317,18 +317,72 @@ impl<'a> TypedEquality<'a> {
 }
 /// The `(field, local)` pairs of one split record.
 type Fields = std::rc::Rc<[(String, String)]>;
+// Keep one copy of each long ASCII literal. Private function calls still
+// pass ordinary strings. Membership only establishes UTF-8 byte addressing,
+// never a trusted host value. Encounter order fixes reproducible indices.
+#[derive(Default)]
+struct AsciiLiterals<'a> {
+    slots: std::collections::HashMap<&'a str, usize>,
+    values: Vec<&'a str>,
+    bytes: usize,
+}
+
+impl<'a> AsciiLiterals<'a> {
+    fn admit(&mut self, s: &'a str) {
+        const MAX_BYTES: usize = 32 * 1024 * 1024;
+        if s.len() < 64 || s.len() > MAX_BYTES - self.bytes || self.values.len() == 32_768 {
+            return;
+        }
+        if s.is_ascii() && !self.slots.contains_key(s) {
+            self.slots.insert(s, self.values.len());
+            self.values.push(s);
+            self.bytes += s.len();
+        }
+    }
+
+    fn value(&self, s: &str) -> String {
+        if s.len() >= 64 {
+            if let Some(index) = self.slots.get(s) {
+                return format!("__ink_text[{index}]");
+            }
+        }
+        quote(s)
+    }
+
+    fn emit(&self, out: &mut String) {
+        out.push_str("const __ink_text=[");
+        for text in &self.values {
+            out.push_str(&quote(text));
+            out.push(',');
+        }
+        out.push_str("];\n");
+    }
+}
+
 /// Every expression node inside a function body of `p`, by address.
-fn program_nodes(p: &Program) -> std::collections::HashSet<usize> {
+fn program_nodes<'a>(p: &'a Program, literals: &mut AsciiLiterals<'a>) -> std::collections::HashSet<usize> {
     let mut nodes = std::collections::HashSet::new();
+    let mut byte_access = false;
     let mut pending: Vec<&Expr> = p.functions.iter().map(|f| &f.body).collect();
     while let Some(e) = pending.pop() {
         if nodes.insert(e as *const Expr as usize) {
+            match e {
+                Expr::String(s) => literals.admit(s),
+                Expr::Call(name, _) if name == "string_byte_at" || name == "string_slice" => {
+                    byte_access = true;
+                }
+                _ => {}
+            }
             pending.extend(ink_core::analysis::children(e));
         }
+    }
+    if !byte_access {
+        *literals = AsciiLiterals::default();
     }
     nodes
 }
 struct Emitter<'a> {
+    ascii_literals: AsciiLiterals<'a>,
     data_images: BTreeMap<usize, String>,
     inferred_types: std::cell::RefCell<check::Env>,
     /// Addresses of the expression nodes owned by `p`. They are borrowed for
@@ -1342,7 +1396,7 @@ impl Emitter<'_> {
             Expr::Float(b) => b.to_string(),
             Expr::Double(b) => double_literal(*b),
             Expr::Bool(b) => b.to_string(),
-            Expr::String(s) => quote(s),
+            Expr::String(s) => self.ascii_literals.value(s),
             Expr::Unit => "null".into(),
             Expr::Try(a) => {
                 let value = self.expr(a, env, None)?;
@@ -2321,10 +2375,12 @@ fn lower_with_layout_inner(
     equality.native_f32=native_f32;
     equality.elisions=elisions.clone();
     equality.sums=sums.clone();
+    let mut ascii_literals = AsciiLiterals::default();
     let mut emitter = Emitter {
         data_images: data_images.clone(),
         inferred_types: Default::default(),
-        program_nodes: program_nodes(p),
+        program_nodes: program_nodes(p, &mut ascii_literals),
+        ascii_literals,
         inferred: Default::default(),
         p,
         next: 0,
@@ -2566,7 +2622,10 @@ fn lower_with_layout_inner(
         helpers=helpers.replacen("type.input_snapshot!==true&&","",1)
             .replace("+(type.input_shape===true?'|projected':'')","");
     }
-    if uses("__ink_") || module.semantics()==ink_core::core::PRIMITIVE_SEMANTICS {helpers.push_str(include_str!("primitives.mjs"));}
+    if uses("__ink_") || module.semantics()==ink_core::core::PRIMITIVE_SEMANTICS {
+        emitter.ascii_literals.emit(&mut helpers);
+        helpers.push_str(include_str!("primitives.mjs"));
+    }
     let temporary = include_str!("temporary.mjs");
     if [
         "__InkBuffer",

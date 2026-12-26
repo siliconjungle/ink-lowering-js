@@ -14,14 +14,20 @@ const __ink_boundary=(b,i)=>i<=b.length&&(i===b.length||(b[i]&0xc0)!==0x80);
 // ASCII code units have the same offsets and values as their UTF-8 bytes.
 // Keep the UTF-8 boundary checks and scalar replacement behavior for other text.
 const __ink_non_ascii=/[^\x00-\x7f]/;
+// The set contains only immutable source literals. It never learns or
+// retains a host string. Dynamic and out-of-budget inputs use the scan.
+const __ink_ascii_literals=new Set(__ink_text);
+function __ink_ascii(s){
+  return (s.length>=64&&__ink_ascii_literals.has(s))||!__ink_non_ascii.test(s);
+}
 function __ink_byte_at(s,i){
-  if(!__ink_non_ascii.test(s))return i<s.length?{Some:s.charCodeAt(i)}:{None:null};
+  if(__ink_ascii(s))return i<s.length?{Some:s.charCodeAt(i)}:{None:null};
   const b=__ink_bytes(s);
   return i<b.length?{Some:b[i]}:{None:null};
 }
 function __ink_slice(s,a,z){
   if(a>z)return {None:null};
-  if(!__ink_non_ascii.test(s))return z<=s.length?{Some:s.slice(a,z)}:{None:null};
+  if(__ink_ascii(s))return z<=s.length?{Some:s.slice(a,z)}:{None:null};
   const b=__ink_bytes(s);
   return __ink_boundary(b,a)&&__ink_boundary(b,z)?{Some:__ink_decoder.decode(b.subarray(a,z))}:{None:null};
 }

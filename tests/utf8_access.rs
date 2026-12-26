@@ -75,3 +75,51 @@ for(const [name,args,expected] of cases){
         .unwrap();
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn source_literals_share_storage_and_skip_the_scan_through_helper_calls() {
+    let text = "0!sP3Q89".repeat(2048);
+    let source = format!(
+        r#"module table;
+fn get(s:String,i:u32)->u32{{return string_byte_at(s,i).fold(fn(n)=>n,fn(unit)=>999);}}
+pub fn lookup(i:u32)->u32{{return get("{text}",i);}}
+pub fn alias(i:u32)->u32{{return get("{text}",i);}}
+pub fn varying(s:String,i:u32)->u32{{return get(s,i);}}"#
+    );
+    let module = CheckedModule::from_source(parse(&source).unwrap()).unwrap();
+    let mut js = ink_lowering_js::lower(&module).unwrap().javascript;
+    assert_eq!(js.matches(&text).count(), 1);
+    js.push_str(
+        r#"
+import strict from 'node:assert/strict';
+const tableText="0!sP3Q89".repeat(2048);
+const test=RegExp.prototype.test,encode=TextEncoder.prototype.encode;
+let scans=0,encodes=0;
+RegExp.prototype.test=function(s){if(s===tableText)scans++;return test.call(this,s);};
+TextEncoder.prototype.encode=function(s){if(s===tableText)encodes++;return encode.call(this,s);};
+for(let k=0;k<tableText.length;k+=17){
+  strict.equal(call('lookup',[k]),tableText.charCodeAt(k));
+  strict.equal(call('alias',[k]),tableText.charCodeAt(k));
+}
+strict.equal(call('lookup',[tableText.length]),999);
+strict.equal(scans,0);
+strict.equal(encodes,0);
+const suffix=tableText.slice(1);
+strict.equal(call('varying',["é"+suffix,0]),195);
+strict.equal(call('varying',["é"+suffix,1]),169);
+strict.equal(call('varying',["b"+suffix,0]),98);
+"#,
+    );
+    let mut child = Command::new("node")
+        .args(["--input-type=module", "-"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(js.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
