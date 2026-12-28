@@ -2777,54 +2777,50 @@ fn emit_indexed(
         // Contract predicates execute at the public boundary and therefore keep
         // full inputs as well. Exported logical type metadata never narrows.
         let demand = ink_core::input_demand::fields(f,p);
+        let guarded = p.contracts.precondition_checks.contains_key(&f.name);
         let mut projected = params.iter().zip(&demand).map(|(param,fields)| {
-            let mut ty=param["type"].clone();
-            if !p.contracts.precondition_checks.contains_key(&f.name) {
-                if let Some(fields)=fields {
-                    let carrier=if ty["kind"]=="list" { &mut ty["element"] } else { &mut ty };
-                    if carrier["kind"]=="record" {
-                        if let Some(values)=carrier["fields"].as_array_mut() {
-                            values.retain(|field|field["name"].as_str().is_some_and(|name|fields.contains(name)));
-                        }
-                    }
-                }
-            }
-            ty
+            let ty = &param["type"];
+            let fields = fields.as_ref().filter(|_| !guarded);
+            input_projection::select(ty, fields)
         }).collect::<Vec<_>>();
         // Whole-value escape/equality keeps eager capture semantics, including
         // single reads of accessor-backed fields. Field-only consumers borrow.
-        let used=ink_core::analysis::free_variables(&f.body);
-        let predicate=p.contracts.precondition_checks.get(&f.name)
-            .and_then(|name|ink_core::declarations::function(p, name));
-        let predicate_used=predicate.map(|function|ink_core::analysis::free_variables(&function.body));
-        let captures=demand.into_iter().enumerate().map(|(i,fields)|{
-            if has_state && native_f32 {
-                // Preserve the established stateful module's eager typed
-                // ingress, including accessor order and unused scalar inputs.
-                true
-            } else if native_f32 && f.params[i].1==Type::F32 {
-                // Unobserved scalars retain their lazy public boundary. A
-                // contract-only consumer still needs the same captured value.
-                used.contains(&f.params[i].0) || predicate.zip(predicate_used.as_ref())
-                    .is_some_and(|(function,used)|used.contains(&function.params[i].0))
-            } else { fields.is_none() }
-        }).collect::<Vec<_>>();
+        let captures = if has_state && native_f32 {
+            // The stateful native bridge eagerly captures every input,
+            // including unused scalars. No lexical queries are needed.
+            vec![true; demand.len()]
+        } else if native_f32 && f.params.iter().any(|(_, ty)| *ty == Type::F32) {
+            // Unobserved scalars retain their lazy boundary. A precondition
+            // may still need the same captured value, even under another name.
+            let used = ink_core::analysis::free_variables(&f.body);
+            let predicate = p.contracts.precondition_checks.get(&f.name)
+                .and_then(|name| ink_core::declarations::function(p, name))
+                .map(|g| (g, ink_core::analysis::free_variables(&g.body)));
+            demand.iter().enumerate().map(|(i, fields)| {
+                if f.params[i].1 == Type::F32 {
+                    used.contains(&f.params[i].0) || predicate.as_ref()
+                        .is_some_and(|(g, names)| names.contains(&g.params[i].0))
+                } else {
+                    fields.is_none()
+                }
+            }).collect()
+        } else {
+            demand.iter().map(Option::is_none).collect()
+        };
         if !has_state && elisions.is_empty() && sum_types.is_empty()
-            && !p.contracts.precondition_checks.contains_key(&f.name)
+            && !guarded
             && projected.iter().zip(&captures).any(|(ty,capture)| !capture && input_projection::eligible(ty,native_f32)) {
             let paths=ink_core::input_demand::paths(f,p);
-            let mut narrowed=projected.clone();
+            let original = projected.into_iter().map(std::borrow::Cow::into_owned).collect::<Vec<_>>();
+            let mut narrowed = original.clone();
             for ((ty,demand),capture) in narrowed.iter_mut().zip(&paths).zip(&captures) {
                 if !capture {input_projection::project(ty,demand);}
             }
-            if let Some(types)=input_projection::preserve(&projected,&narrowed,&captures,native_f32,&mut input_origins) {
-                nested_inputs |= types!=projected;
-                projected=types;
-            }
+            let selected = input_projection::preserve(&original,&narrowed,&captures,native_f32,&mut input_origins);
+            nested_inputs |= selected.as_ref().is_some_and(|types| *types != original);
+            projected = selected.unwrap_or(original).into_iter().map(std::borrow::Cow::Owned).collect();
         }
-        let mut input = json!({"capture":captures});
-        input["types"] = Value::Array(projected);
-        input_types.push(input);
+        input_types.push(input_projection::Row::new(captures, projected));
         let destination = if matches!(f.result, Type::List(_)) {
             json!({"abi":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned"})
         } else {
@@ -2843,6 +2839,7 @@ fn emit_indexed(
         functions.push(entry);
     }
     emitter.local_values = Default::default();
+    drop(input_origins);
     // A separate budget ensures adding the destination capability does not
     // change the ordinary entrypoints' emission resource limits.
     let mut destination_work = JS_GRAPH_WORK;
@@ -2871,13 +2868,8 @@ fn emit_indexed(
         } else {
             ink_core::in_place::analyse_with_result(&f.body, &f.params, Some(&f.result), p)
         };
-        let conversion = if !elisions.is_empty() || !sum_types.is_empty() || functions[i]["result"]["element"]
-            .to_string()
-            .contains("\"kind\":\"f32\"")
-            || functions[i]["result"]["element"]
-                .to_string()
-                .contains("\"kind\":\"int\"")
-            || functions[i]["result"]["element"].to_string().contains("\"kind\":\"f64\"")
+        let conversion = if !elisions.is_empty() || !sum_types.is_empty()
+            || has_carrier(&functions[i]["result"]["element"], &["f32", "int", "f64"])
         {
             format!("__intoOutput{i}")
         } else {
@@ -2988,7 +2980,12 @@ fn emit_indexed(
     if has_state || uses("__word(") || uses("__rot") {
         helpers.push_str(include_str!("word.mjs"));
     }
-    let shapes = if helpers.contains("function __representationRaw") { record_shapes(p, elisions,if nested_inputs {&input_types}else{&[]})? } else { String::new() };
+    let signatures = interface["functions"].as_array().expect("signature array");
+    let shapes = if helpers.contains("function __representationRaw") {
+        record_shapes(p, elisions, if nested_inputs { &input_types } else { &[] }, signatures)?
+    } else {
+        String::new()
+    };
     javascript = emitter.equality.sums.source()+&format!("const __recordElisions=new Set({});\nconst __nativeF32={native_f32};\n",serde_json::to_string(elisions).map_err(|e|e.to_string())?) + &shapes + &helpers + &javascript;
     let (state_code, state) = if !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty() {
         let (code, metadata) = if let Some(layout) = layout {
@@ -3018,6 +3015,14 @@ fn emit_indexed(
         // entry is createState, which already includes its state metadata.
         return Ok(Emission { javascript, manifest: Value::Null });
     }
+    // The projection is now final. Keep its compact spelling instead of
+    // retaining a second tree during wire and codec construction.
+    let inputs = if needs_conversion {
+        input_projection::encode(&input_types, signatures)?
+    } else {
+        String::new()
+    };
+    drop(input_types);
     interface["private_record_elisions"]=json!(elisions);
     interface["private_sum_spines"]=json!(sum_types);
     interface["f32_storage"] = json!(if has_state || !native_f32 {"exact-u32-bits"} else {"native-number-with-exact-nonfinite-tags"});
@@ -3050,10 +3055,10 @@ __freeze(metadata);
 "#);
     if needs_conversion {
         javascript.push_str("const __inputTypes=");
-        encoding.push(&mut javascript, &serde_json::to_string(&input_types).map_err(|e|e.to_string())?);
+        encoding.push(&mut javascript, &inputs);
         javascript.push_str(";\n");
     }
-    drop(input_types);
+    drop(inputs);
     if !needs_conversion && p.contracts.precondition_checks.is_empty() {
         javascript.push_str("export const functions=Object.freeze(Object.fromEntries(metadata.functions.filter(f=>!f.internal).map(f=>[f.name,__implementations[f.index]])));\n");
     }else{
@@ -3134,13 +3139,8 @@ export function callOwned(name,args,limits={}){
     for (i, f) in p.functions.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if matches!(f.result, Type::List(_))
-            && (!elisions.is_empty() || !sum_types.is_empty() || interface["functions"][i]["result"]["element"]
-                .to_string()
-                .contains("\"kind\":\"f32\"")
-            || interface["functions"][i]["result"]["element"]
-                .to_string()
-                .contains("\"kind\":\"int\"")
-            || interface["functions"][i]["result"]["element"].to_string().contains("\"kind\":\"f64\""))
+            && (!elisions.is_empty() || !sum_types.is_empty()
+                || has_carrier(&interface["functions"][i]["result"]["element"], &["f32", "int", "f64"]))
         {
             javascript.push_str(&format!("const __intoOutput{i}=__representation(metadata.functions[{i}].result.element,true);\n"));
         }
@@ -3207,14 +3207,17 @@ pub mod tasks;
 /// same own properties in the same order through ordinary property accesses.
 /// Shapes are keyed by their field names, so a record the table does not hold
 /// simply keeps the generic converter.
-fn record_shapes(p: &Program, elisions: &BTreeSet<String>, inputs: &[Value]) -> LangResult<String> {
+fn record_shapes(p: &Program, elisions: &BTreeSet<String>, inputs: &[input_projection::Row], functions: &[Value]) -> LangResult<String> {
     let quote = |name: &str| serde_json::to_string(name).map_err(|e| e.to_string());
     let mut shapes = BTreeMap::new();
     let mut candidates=p.records.iter().map(|(name,fields)|(name.as_str(),std::borrow::Cow::Borrowed(fields.as_slice()),false)).collect::<Vec<_>>();
     // A projected schema needs its own literal converter, otherwise a tiny
     // requested subset regresses to the generic field walk. These are private
     // conversion shapes of the same declared record, not new source layouts.
-    let mut pending=inputs.iter().flat_map(|input|input["types"].as_array().into_iter().flatten()).take(8192).collect::<Vec<_>>();
+    let mut pending = inputs.iter().zip(functions)
+        .flat_map(|(input, signature)| input.types(signature))
+        .take(8192)
+        .collect::<Vec<_>>();
     let mut work=8192usize;
     let mut extra=0;
     while let Some(ty)=pending.pop() {

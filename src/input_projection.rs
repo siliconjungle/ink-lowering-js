@@ -2,7 +2,8 @@
 //! keep their complete established meanings.
 use ink_core::input_demand::Demand;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Origins {
@@ -238,4 +239,117 @@ pub(super) fn preserve(
             }
         })
         .collect()
+}
+
+/// An unchanged parameter already has a complete descriptor in the public
+/// signature. Keep just the private overrides until the module is serialized.
+pub(super) struct Row {
+    captures: Vec<bool>,
+    overrides: Vec<Option<Value>>,
+}
+
+impl Row {
+    pub(super) fn new(captures: Vec<bool>, types: Vec<Cow<'_, Value>>) -> Self {
+        let overrides = types
+            .into_iter()
+            .map(|ty| match ty {
+                Cow::Borrowed(_) => None,
+                Cow::Owned(ty) => Some(ty),
+            })
+            .collect();
+        Self {
+            captures,
+            overrides,
+        }
+    }
+
+    pub(super) fn types<'a>(&'a self, signature: &'a Value) -> impl Iterator<Item = &'a Value> {
+        self.overrides.iter().enumerate().map(move |(i, ty)| {
+            ty.as_ref()
+                .unwrap_or_else(|| &signature["params"][i]["type"])
+        })
+    }
+}
+
+pub(super) fn encode(rows: &[Row], functions: &[Value]) -> Result<String, String> {
+    let mut bytes = vec![b'['];
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            bytes.push(b',');
+        }
+        bytes.extend_from_slice(br#"{"capture":"#);
+        serde_json::to_writer(&mut bytes, &row.captures).map_err(|e| e.to_string())?;
+        bytes.extend_from_slice(br#","types":"#);
+        let types = row.types(&functions[i]).collect::<Vec<_>>();
+        serde_json::to_writer(&mut bytes, &types).map_err(|e| e.to_string())?;
+        bytes.push(b'}');
+    }
+    bytes.push(b']');
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+pub(super) fn select<'a>(ty: &'a Value, fields: Option<&BTreeSet<String>>) -> Cow<'a, Value> {
+    let Some(fields) = fields else {
+        return Cow::Borrowed(ty);
+    };
+    let list = ty["kind"] == "list";
+    let carrier = if list { &ty["element"] } else { ty };
+    if carrier["kind"] != "record" {
+        return Cow::Borrowed(ty);
+    }
+    let Some(values) = carrier["fields"].as_array() else {
+        return Cow::Borrowed(ty);
+    };
+    let selected = |field: &Value| field["name"].as_str().is_some_and(|n| fields.contains(n));
+    if values.iter().all(selected) {
+        return Cow::Borrowed(ty);
+    }
+    let mut owned = ty.clone();
+    let record = if list {
+        &mut owned["element"]
+    } else {
+        &mut owned
+    };
+    record["fields"].as_array_mut().unwrap().retain(selected);
+    Cow::Owned(owned)
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sparse_rows_reproduce_complete_descriptors_and_projected_lists() {
+        let full = json!({"kind":"record","name":"Leaf's 🍁","fields":[
+            {"name":"x","type":{"kind":"f32"}},{"name":"y","type":{"kind":"int"}}
+        ]});
+        let list = json!({"kind":"list","element":full});
+        let keep = BTreeSet::from(["y".to_owned()]);
+        let all = BTreeSet::from(["x".to_owned(), "y".to_owned()]);
+        let function = json!({"params":[{"type":list},{"type":full},{"type":full}]});
+        let row = Row::new(
+            vec![false, true, false],
+            vec![
+                select(&list, Some(&keep)),
+                select(&full, None),
+                select(&full, Some(&all)),
+            ],
+        );
+        assert!(row.overrides[0].is_some());
+        assert!(row.overrides[1..].iter().all(Option::is_none));
+        let mut narrowed = list.clone();
+        narrowed["element"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        let expected = json!([
+            {"capture":[false,true,false],"types":[narrowed,full,full]},
+            {"capture":[],"types":[]}
+        ]);
+        let rows = [row, Row::new(vec![], vec![])];
+        let encoded = encode(&rows, &[function, json!({"params":[]})]).unwrap();
+        assert_eq!(encoded, expected.to_string());
+        assert_eq!(encode(&[], &[]).unwrap(), "[]");
+    }
 }
