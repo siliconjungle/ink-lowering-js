@@ -237,23 +237,82 @@ enum Sink {
     First(String),
 }
 
-fn needs_parallel(e: &Expr, p: &Program, seen: &mut std::collections::BTreeSet<String>) -> bool {
-    let mut found = false;
-    ink_core::analysis::walk(e, |node: &Expr| match node {
-        Expr::Call(name, _) => {
-            if name == "parallel_map" {
-                found = true;
-            } else if seen.insert(name.clone()) {
-                if let Some(f) = ink_core::declarations::function(p, name) {
-                    found |= needs_parallel(&f.body, p, seen);
+/// Mark each public entry that directly or transitively requires the
+/// parallel runtime. Propagate from primitive calls to their callers once
+/// per function, including through cycles and shared helpers.
+fn parallel_entries(p: &Program) -> Vec<bool> {
+    let mut needs = vec![false; p.functions.len()];
+    let mut work = Vec::new();
+    for (i, f) in p.functions.iter().enumerate() {
+        ink_core::analysis::walk(&f.body, |node| match node {
+            Expr::Call(name, _) if name == "parallel_map" => needs[i] = true,
+            Expr::Method(_, name, _) if name == "map_parallel" => needs[i] = true,
+            _ => {}
+        });
+        if needs[i] {
+            work.push(i);
+        }
+    }
+    // Most programs contain no parallel operations. In that case no call
+    // graph is required and we need no temporary edges or name lookups.
+    if work.is_empty() {
+        return needs;
+    }
+    let mut callers = vec![Vec::new(); p.functions.len()];
+    for (caller, f) in p.functions.iter().enumerate() {
+        if needs[caller] {
+            continue;
+        }
+        ink_core::analysis::walk(&f.body, |node| {
+            if let Expr::Call(name, _) = node {
+                if let Some((callee, _)) = ink_core::declarations::resolve(p, name) {
+                    callers[callee].push(caller);
                 }
             }
+        });
+    }
+    while let Some(callee) = work.pop() {
+        for &caller in &callers[callee] {
+            if !needs[caller] {
+                needs[caller] = true;
+                work.push(caller);
+            }
         }
-        Expr::Method(_, name, _) if name == "map_parallel" => found = true,
-        _ => {}
-    });
-    found
+    }
+    needs
 }
+
+#[test]
+fn parallel_flags_propagate_through_deep_calls_and_cycles_in_one_direction() {
+    let mut p = ink_core::syntax::parse("module flags;fn leaf()->u32{return 0;}").unwrap();
+    let template = p.functions[0].clone();
+    let call = |i: usize| Expr::Call(format!("helper_{i}"), vec![]);
+    // Exercise the graph pass alone. The checked frontend separately
+    // enforces recursion and call-depth limits.
+    p.functions.clear();
+    for i in 0..4096 {
+        let mut f = template.clone();
+        f.name = format!("helper_{i}");
+        f.body = match i {
+            0 => call(1),
+            1 => call(0),
+            2 => Expr::Call("parallel_map".into(), vec![call(0)]),
+            3 => call(4),
+            4 => Expr::Call("unresolved".into(), vec![call(3), call(2)]),
+            5 => Expr::Method(Box::new(call(1)), "map_parallel".into(), vec![]),
+            6 => Expr::Call("unresolved".into(), vec![call(4), call(4), call(5)]),
+            _ => call(i - 1),
+        };
+        p.functions.push(f);
+    }
+    ink_core::declarations::indexed(&p, || {
+        let flags = parallel_entries(&p);
+        assert_eq!(flags.len(), p.functions.len());
+        assert_eq!(&flags[..2], [false, false]);
+        assert!(flags[2..].iter().all(|v| *v));
+    });
+}
+
 #[derive(Clone)]
 struct TypedEquality<'a> {
     p: &'a Program,
@@ -2655,6 +2714,11 @@ fn emit_indexed(
     let mut nested_inputs = false;
     let mut input_origins = input_projection::Origins::default();
     literal_tables::emit(&emitter.tables, &mut javascript);
+    let parallel = if exports == Exports::Application {
+        Vec::new()
+    } else {
+        parallel_entries(p)
+    };
     let mut remaining = JS_GRAPH_WORK;
     for (i, f) in p.functions.iter().enumerate() {
         let allowance = body_allowance(remaining);
@@ -2770,7 +2834,7 @@ fn emit_indexed(
             .and_then(|n| ink_core::declarations::resolve(p, n).map(|(i, _)| i));
         let mut entry = json!({
             "index":i, "name":f.name, "precondition":precondition,
-            "parallel":needs_parallel(&f.body,p,&mut BTreeSet::new()),
+            "parallel":parallel[i],
             "destination":destination, "internal":ink_core::local_collections::owned(&f.result,p)
                 || f.params.iter().any(|(_,t)|ink_core::local_collections::owned(t,p))
         });
