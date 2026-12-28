@@ -33,7 +33,7 @@ impl<'a> OwnedValues<'a> {
     fn compile(&mut self, ty: &Value) -> LangResult<String> {
         let key = serde_json::to_string(ty).map_err(|e| e.to_string())?;
         if let Some((name, _)) = self.functions.get(&key) { return Ok(name.clone()); }
-        if self.functions.len() >= 4096 { return Err("owned value schema limit".into()); }
+        if self.functions.len() >= super::schema_allowance(self.program) { return Err("owned value schema limit".into()); }
         let name = format!("{}{}",self.namespace,self.functions.len());
         self.functions.insert(key.clone(), (name.clone(), String::new()));
         let (bytes, body) = match ty["kind"].as_str().ok_or("owned value kind")? {

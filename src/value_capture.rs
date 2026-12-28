@@ -6,14 +6,16 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Captures<'a> {
+    limit: usize,
     elisions: &'a BTreeSet<String>,
     native_f32: bool,
     sums:super::sum_layout::Sums,
     functions: BTreeMap<String, (String, String)>,
 }
 impl<'a> Captures<'a> {
-    pub fn new(elisions: &'a BTreeSet<String>, native_f32: bool) -> Self {
+    pub fn new(limit: usize, elisions: &'a BTreeSet<String>, native_f32: bool) -> Self {
         Self {
+            limit,
             elisions,
             native_f32,
             sums:Default::default(),
@@ -35,7 +37,7 @@ impl<'a> Captures<'a> {
         if let Some((name, _)) = self.functions.get(&key) {
             return Ok(name.clone());
         }
-        if self.functions.len() >= 4096 {
+        if self.functions.len() >= self.limit {
             return Err("literal capture schema limit".into());
         }
         let name = format!("__privateCapture{}", self.functions.len());

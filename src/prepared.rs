@@ -16,7 +16,7 @@ type Origins = Option<BTreeSet<Input>>;
 enum Shape {
     Input(Input),
     Value(Origins),
-    Record(BTreeMap<String, Shape>),
+    Record(std::rc::Rc<BTreeMap<String, Shape>>),
 }
 type Dependencies = BTreeMap<String, Shape>;
 impl Shape {
@@ -32,7 +32,7 @@ impl Shape {
             if count > 512 { return Self::dynamic(); }
             if let Self::Record(fields) = shape { pending.extend(fields.values()); }
         }
-        Self::Record(fields)
+        Self::Record(std::rc::Rc::new(fields))
     }
     fn origins(&self) -> Origins {
         match self {
@@ -120,20 +120,27 @@ fn dependencies(expression: &Expr, env: &Dependencies, p: &Program) -> Origins {
 /// or unused argument may still throw on every call: this summary must never be
 /// used as the evaluation dependencies of that call or record construction.
 fn returned(expression: &Expr, env: &Dependencies, p: &Program) -> Shape {
-    fn visit(e: &Expr, env: &Dependencies, p: &Program, work: &mut usize, depth: usize) -> Shape {
-        if *work == 0 || depth >= 32 { return Shape::dynamic(); } *work -= 1;
+    fn visit(mut e: &Expr, env: &Dependencies, p: &Program, work: &mut usize, mut depth: usize) -> Shape {
+        // A lexical suffix extends one private environment. Keep the same
+        // per-node budget, callback order and shadowing as recursive descent.
+        let mut scope = std::borrow::Cow::Borrowed(env);
+        loop {
+            if *work == 0 || depth >= 32 { return Shape::dynamic(); }
+            *work -= 1;
+            let Expr::Let(name, _, initial, rest) = e else { break };
+            let value = visit(initial, &scope, p, work, depth + 1);
+            scope.to_mut().insert(name.clone(), value);
+            e = rest;
+            depth += 1;
+        }
+        let env = scope.as_ref();
         match e {
             Expr::Var(name) => env.get(name).cloned().unwrap_or_else(|| Shape::Value(dependencies(e,env,p))),
             Expr::Field(receiver,field) => visit(receiver,env,p,work,depth+1).field(field),
             Expr::Record(_,fields) if fields.len() <= 64 => Shape::record(fields.iter().map(|(name,value)|
                 (name.clone(),visit(value,env,p,work,depth+1))).collect()),
-            Expr::Let(name,_,value,rest) => {
-                let value = visit(value,env,p,work,depth+1);
-                let mut local = env.clone(); local.insert(name.clone(),value);
-                visit(rest,&local,p,work,depth+1)
-            }
             Expr::Call(name,args) => {
-                if let Some(f) = p.functions.iter().find(|f| &f.name == name) {
+                if let Some(f) = ink_core::declarations::function(p, name) {
                     if !recursion::recursive(f) && args.len() == f.params.len() {
                         let local = f.params.iter().zip(args).map(|((name,_),arg)|
                             (name.clone(),visit(arg,env,p,work,depth+1))).collect();
@@ -184,7 +191,7 @@ fn retention_work(expression: &Expr, p: &Program) -> bool {
             Expr::Method(_,method,_) if matches!(method.as_str(),"map"|"map_indexed"|"filter"|"zip"|"scan"|"concat") => return true,
             Expr::Record(_,fields) if fields.len()>=4 => return true,
             Expr::Call(name,_) => {
-                if let Some(f)=p.functions.iter().find(|f| &f.name==name) {
+                if let Some(f)=ink_core::declarations::function(p, name) {
                     if !recursion::recursive(f) {pending.push((&f.body,depth+1));}
                 }
             }
@@ -199,8 +206,8 @@ fn retention_work(expression: &Expr, p: &Program) -> bool {
 /// old Boolean opportunity scan this retains all reached alternatives within its
 /// budget, so a factory with an entirely changing mask can use its ordinary body.
 /// Binding fallback remains conservative; these conditions grant no authority.
-fn opportunities(expression: &Expr, env: &Dependencies, p: &Program, sums: &BTreeMap<usize,bool>) -> Vec<BTreeSet<Input>> {
-    struct Search<'a> {p:&'a Program,sums:&'a BTreeMap<usize,bool>,work:usize,found:Vec<BTreeSet<Input>>}
+fn opportunities(expression: &Expr, env: &Dependencies, p: &Program, sums: &BTreeMap<usize,bool>, first_only: bool) -> Vec<BTreeSet<Input>> {
+    struct Search<'a> {p:&'a Program,sums:&'a BTreeMap<usize,bool>,work:usize,first_only:bool,found:Vec<BTreeSet<Input>>}
     impl Search<'_> {
         fn retain(&mut self,e:&Expr,env:&Dependencies) {
             if !direct_read(e) && retention_work(e,self.p) {
@@ -224,14 +231,23 @@ fn opportunities(expression: &Expr, env: &Dependencies, p: &Program, sums: &BTre
             }
             self.visit(body,&local,depth+1);
         }
-        fn visit(&mut self,e:&Expr,env:&Dependencies,depth:usize) {
-            if self.work==0 || depth>=32 {return;}self.work-=1;
-            match e {
-                Expr::Let(name,_,initial,rest)=>{
-                    self.retain(initial,env);self.visit(initial,env,depth+1);
-                    let mut local=env.clone();local.insert(name.clone(),returned(initial,env,self.p));
-                    self.visit(rest,&local,depth+1);
+        fn visit(&mut self, mut e: &Expr, env: &Dependencies, mut depth: usize) {
+            let mut scope = std::borrow::Cow::Borrowed(env);
+            loop {
+                if self.work == 0 || depth >= 32 || (self.first_only && !self.found.is_empty()) {
+                    return;
                 }
+                self.work -= 1;
+                let Expr::Let(name, _, initial, rest) = e else { break };
+                self.retain(initial, &scope);
+                self.visit(initial, &scope, depth + 1);
+                let value = returned(initial, &scope, self.p);
+                scope.to_mut().insert(name.clone(), value);
+                e = rest;
+                depth += 1;
+            }
+            let env = scope.as_ref();
+            match e {
                 Expr::Call(name,args) if name=="choose" && args.len()==3=>{
                     self.retain(&args[0],env);
                     for arg in args {self.visit(arg,env,depth+1);}
@@ -244,7 +260,7 @@ fn opportunities(expression: &Expr, env: &Dependencies, p: &Program, sums: &BTre
                     for arg in &args[2..] {self.callback(arg,env,2,Shape::dynamic(),depth);}
                 }
                 Expr::Call(name,args)=>{
-                    if let Some(f)=self.p.functions.iter().find(|f| &f.name==name) {
+                    if let Some(f)=ink_core::declarations::function(self.p, name) {
                         if !recursion::recursive(f) && !local_collections::owned(&f.result,self.p)
                             && f.params.iter().all(|(_,t)|!local_collections::owned(t,self.p)) {
                             let local=f.params.iter().zip(args).map(|((n,_),arg)|(n.clone(),returned(arg,env,self.p))).collect();
@@ -279,14 +295,17 @@ fn opportunities(expression: &Expr, env: &Dependencies, p: &Program, sums: &BTre
             }
         }
     }
-    let mut search=Search{p,sums,work:512,found:Vec::new()};search.visit(expression,env,0);search.found
+    let mut search=Search{p,sums,work:512,first_only,found:Vec::new()};search.visit(expression,env,0);search.found
 }
 fn potential(expression:&Expr,env:&Dependencies,p:&Program,sums:&BTreeMap<usize,bool>)->bool {
-    !opportunities(expression,env,p,sums).is_empty()
+    // Retaining a more general mask only replaces an earlier mask.
+    // A nonempty set can never become empty. Only this existence query
+    // can finish early. Factories and delegates need the complete masks.
+    !opportunities(expression,env,p,sums,true).is_empty()
 }
 fn useful(f:&Function,shapes:&[Shape],p:&Program,sums:&BTreeMap<usize,bool>)->Vec<BTreeSet<Input>> {
     let env=f.params.iter().zip(shapes).map(|((n,_),shape)|(n.clone(),shape.clone())).collect();
-    opportunities(&f.body,&env,p,sums)
+    opportunities(&f.body,&env,p,sums,false)
 }
 
 #[derive(Default)]
@@ -394,7 +413,7 @@ fn strict(emitter: &mut Emitter<'_>, expression: &Expr, mut env: Env, mut deps: 
             Expr::Record(name.clone(), next)
         }
         Expr::Call(name, args) => {
-            let params = if let Some(f) = emitter.p.functions.iter().find(|f| &f.name == name) {
+            let params = if let Some(f) = ink_core::declarations::function(emitter.p, name) {
                 f.params.iter().map(|(_, t)| t.clone()).collect()
             } else if ink_core::primitives::primitive(name) {
                 let first = ink_core::primitives::input_type(name, args.first(), |a| emitter.infer(a, &env, None))?;
@@ -420,6 +439,14 @@ fn strict(emitter: &mut Emitter<'_>, expression: &Expr, mut env: Env, mut deps: 
     ordinary(emitter, &rebound, &env, result)
 }
 
+const MODULE_SOURCE_LIMIT: usize = 262_144;
+const MODULE_SOURCE_REASON: &str = "prepared module source budget";
+
+fn factory_source(index: usize, reusable: &str, declarations: &str, parameters: &str,
+                  lines: &str, value: &str) -> String {
+    format!("function __prepareFn{index}(fixed,depth=0){{if(depth>=16||!({reusable}))return __fn{index};{declarations}return function({parameters}){{{lines}return {value};}};}}\n")
+}
+
 fn factory(emitter: &mut Emitter<'_>, f: &Function, index: usize) -> LangResult<(String, usize, usize)> {
     if recursion::recursive(f) || local_collections::owned(&f.result, emitter.p)
         || f.params.iter().any(|(_, t)| local_collections::owned(t, emitter.p))
@@ -435,7 +462,7 @@ fn factory(emitter: &mut Emitter<'_>, f: &Function, index: usize) -> LangResult<
         env.insert(name.clone(), (var, ty.clone()));
         dependencies.insert(name.clone(), Shape::Input(Input{parameter:i,path:Vec::new()}));
     }
-    let reusable=opportunities(&f.body,&dependencies,emitter.p,&emitter.prepared_sums);
+    let reusable=opportunities(&f.body,&dependencies,emitter.p,&emitter.prepared_sums,false);
     let reusable=reusable.iter().map(|origins|format!("({})",eligibility(&Some(origins.clone())))).collect::<Vec<_>>().join("||");
     if reusable.is_empty() {return Err("no reusable captured work".into());}
     let mut plan = Preparation::default();
@@ -445,7 +472,7 @@ fn factory(emitter: &mut Emitter<'_>, f: &Function, index: usize) -> LangResult<
         &mut plan, 0)?;
     if plan.retained == 0 && plan.delegated == 0 { return Err("no reusable lexical bindings".into()); }
     let declarations = plan.declarations;
-    let source = format!("function __prepareFn{index}(fixed,depth=0){{if(depth>=16||!({reusable}))return __fn{index};{declarations}return function({}){{{}return {value};}};}}\n", vars.join(","), emitter.lines);
+    let source = factory_source(index, &reusable, &declarations, &vars.join(","), &emitter.lines, &value);
     if source.len() > 131_072 { return Err("prepared residual source budget".into()); }
     Ok((source, plan.retained, plan.delegated))
 }
@@ -542,7 +569,7 @@ fn residual(emitter: &mut Emitter<'_>, body: &Expr, mut env: Env,
             let no = residual(emitter, &args[2], env, deps, result, plan, depth + 1)?;
             emitter.line(format!("{out}={no};}}")); return Ok(out);
         }
-        if let Some((index, f)) = emitter.p.functions.iter().enumerate().find(|(_, f)| &f.name == name) {
+        if let Some((index, f)) = ink_core::declarations::resolve(emitter.p, name) {
             // Keep helper boundaries instead of copying a large call closure
             // into every entry. Each syntactic site lazily creates a distinct
             // residual helper. The mask carries transitive parameter provenance,
@@ -700,21 +727,29 @@ function __preparedPart(mask,path){
 }
 function __preparedStable(mask,path){const part=__preparedPart(mask,path);return part===true || (!!part && part.all===true);}
 "#); let mut entries = Vec::new(); let mut metadata = Vec::new();
+    // A large candidate may be followed by a smaller one. Only stop once
+    // even the empty factory shell cannot fit. No actual candidate can be
+    // shorter, and every remaining call still has its ordinary implementation.
+    let minimum = factory_source(0, "", "", "", "", "").len();
     for (index, f) in emitter.p.functions.iter().enumerate() {
+        if source.len() + minimum > MODULE_SOURCE_LIMIT {
+            metadata.push(json!({"function":f.name,"factory":false,"reason":MODULE_SOURCE_REASON}));
+            continue;
+        }
         let callbacks = emitter.callbacks.len(); let equality = emitter.equality.clone();
         let local_values = emitter.local_values.clone(); let outlines = emitter.outlines.clone();
         emitter.local_values = Default::default();
         let budget = emitter.budget;
         emitter.split.clear(); emitter.lines.clear();
         match factory(emitter, f, index) {
-            Ok((code, retained, delegated)) if source.len() + code.len() <= 262_144 => {
+            Ok((code, retained, delegated)) if source.len() + code.len() <= MODULE_SOURCE_LIMIT => {
                 source.push_str(&code); entries.push(format!("[{index},__prepareFn{index}]"));
                 metadata.push(json!({"function":f.name,"retained_bindings":retained,"delegated_calls":delegated,"factory":true}));
             }
             result => {
                 emitter.callbacks.truncate(callbacks); emitter.equality = equality; emitter.budget = budget;
                 emitter.local_values = local_values; emitter.outlines = outlines;
-                let reason = match result { Err(e) => e, _ => "prepared module source budget".into() };
+                let reason = match result { Err(e) => e, _ => MODULE_SOURCE_REASON.into() };
                 metadata.push(json!({"function":f.name,"factory":false,"reason":reason}));
             }
         }

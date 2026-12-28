@@ -75,6 +75,7 @@ fn conjunction_guarantees(guard:Option<&Function>,params:&[(String,Type)],predic
 }
 
 struct Writers<'a> {
+    limit: usize,
     elisions: &'a BTreeSet<String>,
     native_f32: bool,
     sums:super::sum_layout::Sums,
@@ -92,7 +93,7 @@ impl Writers<'_> {
         if let Some((name, _)) = self.functions.get(&key) {
             return Ok(name.clone());
         }
-        if self.functions.len() >= 4096 {
+        if self.functions.len() >= self.limit {
             return Err("private writer schema limit".into());
         }
         let name = format!("__privateWireWrite{}", self.functions.len());
@@ -176,24 +177,17 @@ pub(super) fn emit(
     sums:&super::sum_layout::Sums,
     boundaries:&[ink_core::physical::BoundaryReader],
     contract:&serde_json::Value,
+    named: &BTreeMap<String, Value>,
 ) -> LangResult<String> {
-    let named = p
-        .records
-        .keys()
-        .map(|n| {
-            Ok((
-                n.clone(),
-                descriptor(&Type::Named(n.clone()), p, &mut BTreeSet::new())?,
-            ))
-        })
-        .collect::<LangResult<BTreeMap<_, _>>>()?;
-    let mut capture = super::value_capture::Captures::new(elisions, native_f32).with_sums(sums);
-    let mut constructors=super::constructors::Constructors::new(elisions,sums);
-    let mut reductions=super::value_reduce::Reductions::new(elisions,sums,native_f32);
-    let mut read = super::wire_values::WireValues::private(elisions, native_f32).with_sums(sums);
+    let limit = super::schema_allowance(p);
+    let mut capture = super::value_capture::Captures::new(limit, elisions, native_f32).with_sums(sums);
+    let mut constructors=super::constructors::Constructors::new(limit, elisions,sums);
+    let mut reductions=super::value_reduce::Reductions::new(limit, elisions,sums,native_f32);
+    let mut read = super::wire_values::WireValues::private(p, elisions, native_f32).with_sums(sums);
     let mut owned = super::owned_values::OwnedValues::private(p, elisions, native_f32).with_sums(sums).with_namespace("__compiledOwnedValue");
     let mut destination = super::owned_values::OwnedValues::private(p, elisions, native_f32).with_sums(sums).with_public_numbers().with_namespace("__destinationOwnedValue");
     let mut write = Writers {
+        limit,
         elisions,
         native_f32,
         sums:sums.clone(),
@@ -210,7 +204,7 @@ pub(super) fn emit(
     let mut entries = vec![];
     let mut small_destination = false;
     let mut small_structured = false;
-    let mut schemas: Vec<(&Type, Option<Value>)> = vec![];
+    let mut schemas = BTreeMap::<String, Option<Value>>::new();
     for (index, f) in p.functions.iter().enumerate() {
         if ink_core::local_collections::owned(&f.result, p)
             || f.params
@@ -224,36 +218,33 @@ pub(super) fn emit(
         let mut codecs = vec![];
         let mut supported = true;
         for ty in f.params.iter().map(|(_, t)| t).chain([&f.result]) {
-            // Signatures repeat a few types; each gets one schema.
-            let known = schemas.iter().find(|(seen, _)| *seen == ty).map(|(_, schema)| schema.clone());
-            let schema = match known {
-                Some(schema) => schema,
-                None => {
-                    let logical = descriptor(ty, p, &mut BTreeSet::new())?;
-                    let records = reachable_records(&logical, &named);
-                    let schema = ink_abi::value_wire::Schema::new(logical, records)
-                        .ok()
-                        .map(|schema| schema.descriptor());
-                    schemas.push((ty, schema.clone()));
-                    schema
-                }
-            };
-            let Some(schema) = schema else {
-                supported = false;
-                break;
-            };
-            let type_key = serde_json::to_string(ty).map_err(|e|e.to_string())?;
-            let policy = if let Some(policy) = policies.get(&type_key) { policy.clone() } else {
-                let policy = format!("__compiledPolicy{}", policies.len());
-                policies.insert(type_key.clone(),policy.clone());
-                policy
-            };
-            let key=format!("{type_key}:{portable}:{compact}");
+            // Most parameter types have already been seen. Resolve an existing
+            // codec before touching its full recursive descriptor. Different
+            // boundary policies share only the checked source schema.
+            let type_key = serde_json::to_string(ty).map_err(|e| e.to_string())?;
+            let key = format!("{type_key}:{portable}:{compact}");
             if let Some(name) = roots.get(&key) {
                 codecs.push(name.clone());
                 continue;
             }
-            let reader = read.for_schema(&schema)?;
+            let schema = match schemas.entry(type_key.clone()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let logical = descriptor(ty, p, &mut BTreeSet::new())?;
+                    let records = reachable_records(&logical, named);
+                    entry.insert(ink_abi::value_wire::Schema::new(logical, records)
+                        .ok()
+                        .map(|schema| schema.descriptor()))
+                }
+            };
+            let Some(schema) = schema.as_ref() else {
+                supported = false;
+                break;
+            };
+            let next_policy = policies.len();
+            let policy = policies.entry(type_key)
+                .or_insert_with(|| format!("__compiledPolicy{next_policy}"));
+            let reader = read.for_schema(schema)?;
             let writer = write.compile(&schema["root"], &schema["named"])?;
             let copy = owned.for_type(ty)?;
             let name = format!("__compiledCodec{}", roots.len());
@@ -295,12 +286,12 @@ pub(super) fn emit(
         // Only exact source-derived type guards may consume a handle's checked
         // value guarantee. Additional declared requires clauses still execute.
         let only_type_guards=!predicates.is_empty()&&p.contracts.precondition_checks.get(&f.name)
-            .and_then(|name|p.functions.iter().find(|g|&g.name==name))
+            .and_then(|name|ink_core::declarations::function(p, name))
             .is_some_and(|guard|guard.params==f.params&&guard.body==expected);
         // A successful extra guard may establish a type predicate only when
         // that actual predicate is a required whole conjunction operand. Raw
         // validators/guard callbacks do not gain facts from their type labels.
-        let guard=p.contracts.precondition_checks.get(&f.name).and_then(|name|p.functions.iter().find(|g|&g.name==name));
+        let guard=p.contracts.precondition_checks.get(&f.name).and_then(|name|ink_core::declarations::function(p, name));
         let establishes=conjunction_guarantees(guard,&f.params,&parameter_predicates);
         let into = if let Type::List(inner)=&f.result {
             let copy=destination.for_type(inner)?;
@@ -323,7 +314,7 @@ pub(super) fn emit(
             p.contracts
                 .precondition_checks
                 .get(&f.name)
-                .and_then(|name| p.functions.iter().position(|f| &f.name == name))
+                .and_then(|name| ink_core::declarations::resolve(p, name).map(|(i, _)| i))
                 .map(|i| i.to_string())
                 .unwrap_or("null".into())
         ));

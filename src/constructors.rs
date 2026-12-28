@@ -6,13 +6,15 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Constructors<'a> {
+    limit: usize,
     elisions: &'a BTreeSet<String>,
     sums: &'a Sums,
     nodes: BTreeMap<String, (usize, String)>,
 }
 impl<'a> Constructors<'a> {
-    pub fn new(elisions: &'a BTreeSet<String>, sums: &'a Sums) -> Self {
+    pub fn new(limit: usize, elisions: &'a BTreeSet<String>, sums: &'a Sums) -> Self {
         Self {
+            limit,
             elisions,
             sums,
             nodes: BTreeMap::new(),
@@ -35,7 +37,7 @@ impl<'a> Constructors<'a> {
         if let Some((index, _)) = self.nodes.get(&key) {
             return Ok(*index);
         }
-        if self.nodes.len() >= 4096 {
+        if self.nodes.len() >= self.limit {
             return Err("constructor schema limit".into());
         }
         let index = self.nodes.len();

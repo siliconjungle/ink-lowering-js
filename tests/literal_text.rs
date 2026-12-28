@@ -48,7 +48,7 @@ const a=f.copies();assert.equal(a[0],7);assert.ok(Object.is(a[1],-0));a[0]=99;as
     }
 }
 
-fn large_module(distinct:bool,variables:bool)->CheckedModule{
+fn large_module(distinct:bool,variables:bool,single:bool)->CheckedModule{
     let list=std::iter::repeat_n(if variables{"x"}else{"7"},100).collect::<Vec<_>>().join(",");
     let mut program=syntax::parse(&format!("module literal_budget;fn entry(x:u32)->List<u32>{{return [{list}];}}")).unwrap();
     let template=program.functions[0].clone();
@@ -57,16 +57,30 @@ fn large_module(distinct:bool,variables:bool)->CheckedModule{
         if distinct{let Expr::Call(_,values)=&mut f.body else{panic!("literal list shape")};for(j,value)in values.iter_mut().enumerate(){*value=Expr::Num((i*100+j)as u64);}}
         f
     }).collect();
+    if single {
+        // The same source work concentrated in one helper must still
+        // exhaust its budget unless the literal text is reusable.
+        let mut values=Vec::new();
+        for f in &mut program.functions {
+            let Expr::Call(_,items)=&mut f.body else {panic!("literal list shape")};
+            values.append(items);
+        }
+        program.functions.truncate(1);
+        program.functions[0].body=Expr::Call("list".into(),values);
+    }
     CheckedModule::from_source(program).unwrap()
 }
 
 #[test]
 fn shared_literals_fit_while_distinct_literals_and_variable_work_remain_bounded(){
-    let repeated=large_module(false,false);
+    let repeated=large_module(false,false,false);
     let emission=ink_lowering_js::lower(&repeated).unwrap();
     assert_eq!(emission.manifest["functions"].as_array().unwrap().len(),2001);
     assert_eq!(repeated.program().functions[0].params[0].1,Type::U32);
-    for module in [large_module(true,false),large_module(false,true)]{
+    // Independent function bodies each receive a fresh bounded allowance.
+    ink_lowering_js::lower(&large_module(false,true,false)).unwrap();
+    ink_lowering_js::lower(&large_module(false,false,true)).unwrap();
+    for module in [large_module(true,false,true),large_module(false,true,true)]{
         let error=ink_lowering_js::lower(&module).err().expect("ordinary emission must retain its work limit");
         assert!(error.contains("JavaScript emission budget exceeded"),"{error}");
     }

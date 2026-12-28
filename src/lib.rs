@@ -9,6 +9,7 @@ pub struct Emission {
     pub manifest: Value,
 }
 mod data_images;
+mod literal_tables;
 pub use data_images::{DataEmission, lower_with_data_images};
 mod value_links;
 pub use value_links::{LibraryEmission, LinkInput, lower_library};
@@ -131,6 +132,18 @@ impl Drop for DeclaredScope {
         DECLARED.with(|slot| *slot.borrow_mut() = previous);
     }
 }
+// Inspect the same kinds as the representation bridge without printing the
+// entire interface (potentially many MiB) to search for a descriptor tag.
+fn has_carrier(value: &Value, kinds: &[&str]) -> bool {
+    match value {
+        Value::Object(object) => object.get("kind").and_then(Value::as_str)
+            .is_some_and(|kind| kinds.contains(&kind))
+            || object.values().any(|item| has_carrier(item, kinds)),
+        Value::Array(items) => items.iter().any(|item| has_carrier(item, kinds)),
+        _ => false,
+    }
+}
+
 fn descriptor(t: &Type, p: &Program, _seen: &mut BTreeSet<String>) -> LangResult<Value> {
     DECLARED.with(|slot| match slot.borrow().as_ref() {
         Some((program, [records, enums, ids])) if *program == p as *const Program as usize => {
@@ -217,6 +230,8 @@ enum Sink {
     Collect,
     Sum,
     Count,
+    // Keep presence separate from the value (e.g. unit or an empty option).
+    First(String),
 }
 
 fn needs_parallel(e: &Expr, p: &Program, seen: &mut std::collections::BTreeSet<String>) -> bool {
@@ -226,7 +241,7 @@ fn needs_parallel(e: &Expr, p: &Program, seen: &mut std::collections::BTreeSet<S
             if name == "parallel_map" {
                 found = true;
             } else if seen.insert(name.clone()) {
-                if let Some(f) = p.functions.iter().find(|f| f.name == *name) {
+                if let Some(f) = ink_core::declarations::function(p, name) {
                     found |= needs_parallel(&f.body, p, seen);
                 }
             }
@@ -408,6 +423,7 @@ impl ExprUse {
     }
 }
 struct Emitter<'a> {
+    tables: ink_core::collection_facts::tables::LiteralTables<'a>,
     ascii_literals: AsciiLiterals<'a>,
     data_images: BTreeMap<usize, String>,
     inferred_types: std::cell::RefCell<check::Env>,
@@ -824,15 +840,9 @@ impl Emitter<'_> {
                 self.line(format!("{count}={right};}}"));
                 Ok(count)
             }
-            Expr::Call(n, args) if self.p.functions.iter().any(|f| &f.name == n) => {
-                let (index, f) = self
-                    .p
-                    .functions
-                    .iter()
-                    .enumerate()
-                    .find(|(_, f)| &f.name == n)
+            Expr::Call(n, args) if ink_core::declarations::function(self.p, n).is_some() => {
+                let (index, f) = ink_core::declarations::resolve(self.p, n)
                     .unwrap();
-                let f = f.clone();
                 let mut values = Vec::new();
                 for (arg, (_, ty)) in args.iter().zip(&f.params) {
                     let value = self.expr(arg, env, Some(ty))?;
@@ -986,7 +996,7 @@ impl Emitter<'_> {
         // The last stage produces the sink's element type, as the unfused
         // code's expected type would give it.
         match (&sink, types.last_mut(), t) {
-            (Sink::Sum, Some(last), _) => *last = t.clone(),
+            (Sink::Sum | Sink::First(_), Some(last), _) => *last = t.clone(),
             (Sink::Collect, Some(last), Type::List(element)) => *last = *element.clone(),
             _ => {}
         }
@@ -994,7 +1004,21 @@ impl Emitter<'_> {
             Some(("filter", _, stage)) => Some(self.infer(stage, env, None)?),
             _ => None,
         };
-        let xs = self.expr(p.source, env, context.as_ref())?;
+        self.typed_pipeline(p, env, sink, t, &inner, &types, context.as_ref())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn typed_pipeline(
+        &mut self,
+        p: &Pipeline,
+        env: &Env,
+        sink: Sink,
+        t: &Type,
+        inner: &Type,
+        types: &[Type],
+        context: Option<&Type>,
+    ) -> LangResult<Option<String>> {
+        let xs = self.expr(p.source, env, context)?;
         let xs = self.bind(&xs);
         let mut second = None;
         let len = if let Some((ys, _)) = p.zip {
@@ -1014,6 +1038,7 @@ impl Emitter<'_> {
             Sink::Collect => self.line(format!("const {out}=new Array({len});")),
             Sink::Sum => self.line(format!("let {out}={};", zero(t))),
             Sink::Count => self.line(format!("let {out}=0;")),
+            Sink::First(ref found) => self.line(format!("let {out},{found}=false;")),
         }
         // An F32 sum starts at 0 and is only assigned Math.fround results.
         if self.native_f32 && matches!(sink, Sink::Sum) && *t == Type::F32 {
@@ -1025,12 +1050,14 @@ impl Emitter<'_> {
         // scalar is a number, a second copy of the loop reads Math.fround(x)
         // and uses the values directly. Both copies compute the same values.
         let mut plain = vec![];
-        if self.native_f32 {
+        // A standalone filter previously loaded each input exactly once.
+        // Do not introduce a preliminary plain-number scan for that case.
+        if self.native_f32 && !(matches!(sink, Sink::First(_)) && p.stages.len() == 1) {
             if *inner == Type::F32 { plain.push(xs.clone()); }
             if let Some((ys, Type::F32)) = &second { plain.push(ys.clone()); }
         }
         if plain.is_empty() {
-            self.fused_loop(p, env, &types, &xs, &second, &len, &inner, &out, &sink, t, filtered, &[])?;
+            self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &[])?;
             return Ok(Some(out));
         }
         let mut captured = BTreeSet::new();
@@ -1050,10 +1077,10 @@ impl Emitter<'_> {
         self.line(format!("if({guard}){{"));
         self.f32_numbers.extend(captured.iter().cloned());
         self.normalized_f32.extend(captured.iter().cloned());
-        self.fused_loop(p, env, &types, &xs, &second, &len, &inner, &out, &sink, t, filtered, &plain)?;
+        self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &plain)?;
         (self.f32_numbers, self.normalized_f32) = saved;
         self.line("}else{");
-        self.fused_loop(p, env, &types, &xs, &second, &len, &inner, &out, &sink, t, filtered, &[])?;
+        self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &[])?;
         self.line("}");
         self.local_values.enabled = shared;
         Ok(Some(out))
@@ -1109,6 +1136,7 @@ impl Emitter<'_> {
                 self.line(format!("{out}={add};"));
             }
             Sink::Count => self.line(format!("{out}++;")),
+            Sink::First(found) => self.line(format!("if(!{found}){{{out}={value};{found}=true;}}")),
         }
         self.line("}");
         Ok(())
@@ -1135,6 +1163,21 @@ impl Emitter<'_> {
             let p = pipeline(_e);
             if p.stages.len() >= 2 {
                 if let Some(out) = self.fused(&p, env, Sink::Collect, t)? {
+                    return Ok(out);
+                }
+            }
+        }
+        // Keep only slot zero of a temporary filtered list. The full loop
+        // (including later callback evaluations and borrowed input reads)
+        // still finishes before the missing-value branch can run.
+        if method == "at_or" && matches!(args.first(), Some(Expr::Num(0))) {
+            let p = pipeline(xs);
+            if p.stages.iter().any(|(method, ..)| *method == "filter") {
+                let found = self.fresh();
+                if let Some(out) = self.fused(&p, env, Sink::First(found.clone()), t)? {
+                    self.line(format!("if(!{found}){{"));
+                    let fallback = self.expr(&args[1], env, Some(t))?;
+                    self.line(format!("{out}={fallback};}}"));
                     return Ok(out);
                 }
             }
@@ -1360,7 +1403,7 @@ impl Emitter<'_> {
                     Expr::Float(bits) => !f32::from_bits(*bits).is_nan(),
                     Expr::Num(_) => usage != ExprUse::Count,
                     Expr::Binary(op,_,_) => matches!(op.as_str(), "+" | "-" | "*"),
-                    Expr::Call(n,_) => matches!(n.as_str(), "sqrt" | "f32_div") && !self.p.functions.iter().any(|f| &f.name == n),
+                    Expr::Call(n,_) => matches!(n.as_str(), "sqrt" | "f32_div") && !ink_core::declarations::function(self.p, n).is_some(),
                     _ => false,
                 };
                 if number { self.f32_numbers.insert(value.clone()); }
@@ -1476,7 +1519,40 @@ impl Emitter<'_> {
                         })?;
                     }
                     let env = &local;
+                    // A linear reduction may cross single-use bindings. Its
+                    // methods still point at the original sites, so use the
+                    // checked lane type instead of looking up a removed list.
+                    if self.data_images.is_empty() && self.inline_depth == 0 {
+                        if let Some(chain) = ink_core::collection_facts::word_sum(rest, &t, |name| {
+                            env.get(name).map(|(_, ty)| ty)
+                        }) {
+                            let pipeline = Pipeline {
+                                source: chain.source,
+                                zip: None,
+                                stages: chain.stages,
+                            };
+                            let types = vec![t.clone(); pipeline.stages.len()];
+                            if let Some(out) = self.typed_pipeline(
+                                &pipeline, env, Sink::Sum, &t, &t, &types, None,
+                            )? {
+                                return Ok(out);
+                            }
+                        }
+                    }
                     let at = self.infer(a, env, annotation.as_deref())?;
+                    if let Some((index, key)) = self.tables.read(rest) {
+                        self.budget = self.budget.checked_sub(1).ok_or_else(|| {
+                            format!("JavaScript emission budget exceeded at {}", self.diagnostic_context)
+                        })?;
+                        let arg = match key {
+                            Some(key) => self.expr(key, env, Some(&Type::U32))?,
+                            None => String::new(),
+                        };
+                        let row = self.bind(&format!("__inkRow{index}({arg})"));
+                        local.insert(n.clone(), (row, at));
+                        rest = b;
+                        continue;
+                    }
                     // Renaming a split loop state keeps it split.
                     let aliased = match a.as_ref() {
                         Expr::Var(m) => env.get(m).map(|(v, _)| v.clone()).filter(|v| self.split.contains_key(v)),
@@ -2182,21 +2258,17 @@ impl Emitter<'_> {
                 )
             }
             Expr::Call(n, args) => {
-                let (index, f) = self
-                    .p
-                    .functions
-                    .iter()
-                    .enumerate()
-                    .find(|(_, f)| &f.name == n)
+                let (index, f) = ink_core::declarations::resolve(self.p, n)
                     .ok_or("unknown JavaScript function")?;
-                let f = f.clone();
-                let inline = helper_inline::eligible(self,&f);
+                // Keep the checked body identity for lexical facts and cached
+                // types. Inlining borrows it and supplies its own local bindings.
+                let inline = helper_inline::eligible(self,f);
                 let mut values = Vec::new();
                 // Every argument executes once, left to right, before entering
                 // an expanded body. Keep local record fields when possible;
                 // a failed or unhelpful expansion rebuilds the ordinary value.
                 for (pos, (expr, (_, ty))) in args.iter().zip(&f.params).enumerate() {
-                    let demand = field_arguments::direct(self, index, &f, pos, expr);
+                    let demand = field_arguments::direct(self, index, f, pos, expr);
                     let value = self.expr_carrier(expr, env, Some(ty), demand)?;
                     // Worker-only arguments already have strict local fields.
                     // They do not enable extra ordinary inline expansions.
@@ -2206,11 +2278,11 @@ impl Emitter<'_> {
                         else { self.lexical_value(&value,ty) });
                 }
                 if inline {
-                    if let Some(value)=helper_inline::call(self,&f,&values) {return Ok(value);}
+                    if let Some(value)=helper_inline::call(self,f,&values) {return Ok(value);}
                 }
-                if let Some(value)=scalar_records::call(self,index,&f,&values) {return Ok(value);}
+                if let Some(value)=scalar_records::call(self,index,f,&values) {return Ok(value);}
                 if usage == ExprUse::FieldArgument {
-                    if let Some(value) = field_arguments::expand(self,index,&f,&values) {
+                    if let Some(value) = field_arguments::expand(self,index,f,&values) {
                         return Ok(value);
                     }
                 }
@@ -2343,28 +2415,26 @@ pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exports { Module, Application }
 
-// Regular modules have separate helper and destination passes. A linked
-// application exposes only the state API and has no destination pass.
-// Allow one application-wide pool comparable to the core structure
-// allowance. A large linked program can contain thousands of small
-// helpers. No one helper may spend more than a regular module pass.
-const JS_PASS_WORK: usize = 200_000;
-const JS_APPLICATION_WORK: usize = 8_192_000;
-fn helper_work(exports: Exports) -> usize {
-    match exports {
-        Exports::Module => JS_PASS_WORK,
-        Exports::Application => JS_APPLICATION_WORK,
-    }
+// A linked module can contain thousands of independently small helpers.
+// Share the existing application graph allowance with ordinary modules,
+// retaining the per-body cap and a separate destination pass.
+const JS_BODY_WORK: usize = 200_000;
+const JS_GRAPH_WORK: usize = 8_192_000;
+
+// Each nominal declaration may require its own code in every converter
+// family. Keep the original allowance for anonymous components. Core bounds
+// the total declarations, and public byte, node and depth checks still apply.
+fn schema_allowance(p: &Program) -> usize {
+    4096 + p.records.len() + p.enums.len() + p.ids.len()
 }
 
 fn body_allowance(remaining: usize) -> usize {
-    remaining.min(JS_PASS_WORK)
+    remaining.min(JS_BODY_WORK)
 }
 
 #[test]
-fn application_work_spans_many_individually_bounded_helpers() {
-    assert_eq!(helper_work(Exports::Module), 200_000);
-    let mut remaining = helper_work(Exports::Application);
+fn graph_work_spans_many_individually_bounded_helpers() {
+    let mut remaining = JS_GRAPH_WORK;
     // Spend the former aggregate budget on 20,000 small helpers.
     for _ in 0..20_000 {
         assert_eq!(body_allowance(remaining), 200_000);
@@ -2449,6 +2519,23 @@ fn lower_with_layout_inner(
     data_images:&BTreeMap<usize,String>,
     exports: Exports,
 ) -> LangResult<Emission> {
+    ink_core::declarations::indexed(module.program(), || {
+        emit_indexed(module, layout, elisions, sum_types, boundary_readers, protocol, kernels, record_copies, data_images, exports)
+    })
+}
+
+fn emit_indexed(
+    module: &CheckedModule,
+    layout: Option<&ink_core::snapshot_wire::Layout>,
+    elisions: &BTreeSet<String>,
+    sum_types:&[Type],
+    boundary_readers:&[ink_core::physical::BoundaryReader],
+    protocol:Option<&ink_core::protocol::CheckedProtocol>,
+    kernels:&[Option<String>],
+    record_copies:bool,
+    data_images:&BTreeMap<usize,String>,
+    exports: Exports,
+) -> LangResult<Emission> {
     let p = module.program();
     let _declared = DeclaredScope::enter(p);
     let has_state = !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty();
@@ -2462,15 +2549,26 @@ fn lower_with_layout_inner(
     equality.elisions=elisions.clone();
     equality.sums=sums.clone();
     let mut ascii_literals = AsciiLiterals::default();
+    let program_nodes = program_nodes(p, &mut ascii_literals);
+    // Large modules used to reach the compact-constructor retry at the
+    // old pass cap. Keep that code-size benefit without emitting the graph
+    // twice. Each individual helper still obeys its own work budget.
+    let record_copies = record_copies
+        || (exports == Exports::Module && program_nodes.len() > JS_BODY_WORK);
     let mut emitter = Emitter {
+        tables: if data_images.is_empty() {
+            ink_core::collection_facts::tables::LiteralTables::analyse(p)
+        } else {
+            Default::default()
+        },
         data_images: data_images.clone(),
         inferred_types: Default::default(),
-        program_nodes: program_nodes(p, &mut ascii_literals),
+        program_nodes,
         ascii_literals,
         inferred: Default::default(),
         p,
         next: 0,
-        budget: JS_PASS_WORK,
+        budget: JS_BODY_WORK,
         diagnostic_context: "initialization".into(),
         literal_text: BTreeMap::new(),
         depth: 0,
@@ -2499,7 +2597,8 @@ fn lower_with_layout_inner(
     let mut input_types = vec![];
     let mut nested_inputs = false;
     let mut input_origins = input_projection::Origins::default();
-    let mut remaining = helper_work(exports);
+    literal_tables::emit(&emitter.tables, &mut javascript);
+    let mut remaining = JS_GRAPH_WORK;
     for (i, f) in p.functions.iter().enumerate() {
         let allowance = body_allowance(remaining);
         emitter.budget = allowance;
@@ -2545,7 +2644,11 @@ fn lower_with_layout_inner(
         let params = f
             .params
             .iter()
-            .map(|(n, t)| Ok(json!({"name":n,"type":descriptor(t,p,&mut BTreeSet::new())?})))
+            .map(|(n, t)| {
+                let mut param = json!({"name":n});
+                param["type"] = descriptor(t, p, &mut BTreeSet::new())?;
+                Ok(param)
+            })
             .collect::<LangResult<Vec<_>>>()?;
         let result = descriptor(&f.result, p, &mut BTreeSet::new())?;
         // Conversion follows actual lexical field demand in the checked body.
@@ -2571,7 +2674,7 @@ fn lower_with_layout_inner(
         // single reads of accessor-backed fields. Field-only consumers borrow.
         let used=ink_core::analysis::free_variables(&f.body);
         let predicate=p.contracts.precondition_checks.get(&f.name)
-            .and_then(|name|p.functions.iter().find(|candidate|&candidate.name==name));
+            .and_then(|name|ink_core::declarations::function(p, name));
         let predicate_used=predicate.map(|function|ink_core::analysis::free_variables(&function.body));
         let captures=demand.into_iter().enumerate().map(|(i,fields)|{
             if has_state && native_f32 {
@@ -2598,24 +2701,38 @@ fn lower_with_layout_inner(
                 projected=types;
             }
         }
-        input_types.push(json!({"types":projected,"capture":captures}));
+        let mut input = json!({"capture":captures});
+        input["types"] = Value::Array(projected);
+        input_types.push(input);
         let destination = if matches!(f.result, Type::List(_)) {
             json!({"abi":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned"})
         } else {
             Value::Null
         };
-        functions.push(json!({"index":i,"name":f.name,"precondition":p.contracts.precondition_checks.get(&f.name).and_then(|n|p.functions.iter().position(|f|&f.name==n)),"params":params,"result":result,"parallel":needs_parallel(&f.body,p,&mut std::collections::BTreeSet::new()),"destination":destination,"internal":ink_core::local_collections::owned(&f.result,p)||f.params.iter().any(|(_,t)|ink_core::local_collections::owned(t,p))}));
+        let precondition = p.contracts.precondition_checks.get(&f.name)
+            .and_then(|n| ink_core::declarations::resolve(p, n).map(|(i, _)| i));
+        let mut entry = json!({
+            "index":i, "name":f.name, "precondition":precondition,
+            "parallel":needs_parallel(&f.body,p,&mut BTreeSet::new()),
+            "destination":destination, "internal":ink_core::local_collections::owned(&f.result,p)
+                || f.params.iter().any(|(_,t)|ink_core::local_collections::owned(t,p))
+        });
+        entry["params"] = Value::Array(params);
+        entry["result"] = result;
+        functions.push(entry);
     }
     emitter.local_values = Default::default();
     // A separate budget ensures adding the destination capability does not
     // change the ordinary entrypoints' emission resource limits.
-    emitter.budget = if exports == Exports::Application { remaining } else { JS_PASS_WORK };
+    let mut destination_work = JS_GRAPH_WORK;
     let destinations = if exports == Exports::Application { &[][..] } else { &p.functions[..] };
     for (i, f) in destinations.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if !matches!(f.result, Type::List(_)) {
             continue;
         }
+        let allowance = body_allowance(destination_work);
+        emitter.budget = allowance;
         let mut env = Env::new();
         let mut vars = Vec::new();
         for (n, t) in &f.params {
@@ -2646,12 +2763,14 @@ fn lower_with_layout_inner(
             String::new()
         };
         let count = emitter.list_into(&f.body, &env, &f.result, &destination, &conversion)?;
+        destination_work -= allowance - emitter.budget;
         javascript.push_str(&format!(
             "function __into{i}({}){{\n{}return {count};}}\n",
             vars.join(","),
             emitter.lines
         ));
     }
+    emitter.budget = if exports == Exports::Application { remaining } else { body_allowance(destination_work) };
     let (prepared_source, prepared_metadata) = match exports {
         Exports::Module => prepared::emit(&mut emitter),
         Exports::Application => (String::new(), Vec::new()),
@@ -2659,14 +2778,14 @@ fn lower_with_layout_inner(
     scalar_records::emit(&mut emitter, &mut javascript);
     javascript.push_str(&emitter.equality.source());
     javascript.push_str(&emitter.record_constructors.source());
-    let mut interface = json!({"schema":1,"backend":"javascript","abi":"ink-javascript-trusted-values-v2","destination_abi":{"name":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned","capacity":"trusted","aliasing":"destination-disjoint-from-all-reachable-inputs","tail":"unwritten"},"core_semantics":module.semantics(),"core_sha256":module.identity()?,"functions":functions});
+    let mut interface = json!({"schema":1,"backend":"javascript","abi":"ink-javascript-trusted-values-v2","destination_abi":{"name":"ink-javascript-into-v1","count_unit":"elements","ownership":"caller-owned","capacity":"trusted","aliasing":"destination-disjoint-from-all-reachable-inputs","tail":"unwritten"},"core_semantics":module.semantics(),"core_sha256":module.identity()?});
+    // Move the expanded signatures. Serializing them back to Value here would
+    // retain a second copy of every nested record until the end of emission.
+    interface["functions"] = Value::Array(functions);
     interface["prepared_compiled"] = json!({"semantics":"sealed-value-residual-v1","functions":prepared_metadata,"lifetime":"prepared token","evaluation":"lazy source-order; successful bindings only"});
     interface["prepared_compiled"]["destination"]=json!({"call":"callPreparedCompiledInto","inputs":"sealed compiled values","ownership":"caller-owned","capacity":"trusted","tail":"unwritten","structured_elements":"detached","float_values":"trusted public representation","failure":"destination may be partially written"});
-    // Emit only helpers referenced by the compiled expressions. Descriptor
-    // conversion is needed solely for signatures containing binary32 values.
-    let needs_conversion = !elisions.is_empty() || !sum_types.is_empty() || interface.to_string().contains("\"kind\":\"f32\"") || interface.to_string().contains("\"kind\":\"f64\"")
-        || interface.to_string().contains("\"kind\":\"int\"")
-        || interface.to_string().contains("\"kind\":\"id\"");
+    let needs_conversion = !elisions.is_empty() || !sum_types.is_empty()
+        || has_carrier(&interface, &["f32", "f64", "int", "id"]);
     if !emitter.callbacks.is_empty() {
         javascript.push_str(&format!(
             "const __parallelCallbacks=Object.freeze({{{}}});\n",
@@ -2782,9 +2901,18 @@ fn lower_with_layout_inner(
     interface["private_sum_spines"]=json!(sum_types);
     interface["f32_storage"] = json!(if has_state || !native_f32 {"exact-u32-bits"} else {"native-number-with-exact-nonfinite-tags"});
     interface["f32_computation"] = json!(if native_f32 {"native-number-with-exact-nonfinite-tags"} else {"exact-u32-bits"});
-    interface["wire"] = ink_abi::wire_contract::source_contract(p)?;
-    interface["state"] = serde_json::to_value(state).map_err(|e| e.to_string())?;
-    interface["named_types"] = serde_json::to_value(named).map_err(|e| e.to_string())?;
+    // These are the complete logical declarations. Projected carrier
+    // descriptors live separately in input_types and cannot define the ABI.
+    interface["wire"] = ink_abi::wire_contract::described_contract(
+        interface["functions"].as_array().expect("signature array"), &named,
+    )?;
+    let compiled = compiled_values::emit(
+        p, elisions, native_f32, &emitter.equality.sums, boundary_readers,
+        &interface["wire"], &named,
+    )?;
+    interface["state"] = state.unwrap_or(Value::Null);
+    interface["named_types"] = Value::Object(named.into_iter().collect());
+    let functions = interface["functions"].as_array().expect("signature array");
     javascript.push_str(&format!(
         "export const metadata = {};\nconst __implementations=[{}];\n",
         interface,
@@ -2800,10 +2928,11 @@ __freeze(metadata);
     if needs_conversion {
         javascript.push_str(&format!("const __inputTypes={};\n",serde_json::to_string(&input_types).map_err(|e|e.to_string())?));
     }
+    drop(input_types);
     if !needs_conversion && p.contracts.precondition_checks.is_empty() {
         javascript.push_str("export const functions=Object.freeze(Object.fromEntries(metadata.functions.filter(f=>!f.internal).map(f=>[f.name,__implementations[f.index]])));\n");
     }else{
-        javascript.push_str(&format!("export const functions={};\n",call_boundaries::emit(&functions,needs_conversion,call_boundaries::Boundary::Public)));
+        javascript.push_str(&format!("export const functions={};\n",call_boundaries::emit(functions,needs_conversion,call_boundaries::Boundary::Public)));
     }
     // Owned temporaries are an internal capability, not a caller-value check.
     // Public trusted numeric entries remain direct functions without guards.
@@ -2834,7 +2963,7 @@ __freeze(metadata);
     }
     javascript.push_str(&owned.source());
     javascript.push_str(&format!("const __ownedFunctions=Object.freeze(Object.fromEntries([{}]));\n", owned_entries.join(",")));
-    let mut wire = wire_values::WireValues::new();
+    let mut wire = wire_values::WireValues::new(p);
     let mut wire_entries = Vec::new();
     for (name, schema) in interface["wire"]["functions"].as_object().ok_or("wire functions")? {
         if !schema["unsupported"].is_null() { continue; }
@@ -2845,7 +2974,7 @@ __freeze(metadata);
     javascript.push_str(&wire.source());
     javascript.push_str(&format!("const __wireReaders=Object.freeze(Object.fromEntries([{}]));\n",wire_entries.join(",")));
     if needs_conversion {
-        javascript.push_str(&format!("const __ownedImplementations={};\n",call_boundaries::emit(&functions,true,call_boundaries::Boundary::Owned)));
+        javascript.push_str(&format!("const __ownedImplementations={};\n",call_boundaries::emit(functions,true,call_boundaries::Boundary::Owned)));
     }else{javascript.push_str("const __ownedImplementations=functions;\n");}
     javascript.push_str(r#"
 export const valueCodecs=(()=>{const codecs={};for(const [name,s] of Object.entries(metadata.wire.functions)){if(s.unsupported)continue;let value;Object.defineProperty(codecs,name,{enumerable:true,get:()=>value??=(Object.freeze(Object.hasOwn(__wireReaders,name)?{arguments:createCompiledValueCodec(s.arguments,__wireReaders[name][0]),result:createCompiledValueCodec(s.result,__wireReaders[name][1])}:{arguments:new ValueCodec(s.arguments),result:new ValueCodec(s.result)}))});}return Object.freeze(codecs);})();
@@ -2875,8 +3004,8 @@ export function callOwned(name,args,limits={}){
  const result=__ownedImplementations[name](...args);return __ownedFunctions[name](result,createValueCaptureBudget(limits),0);
 }
 "#);
-    // The wire contract built for the interface above, not rebuilt.
-    javascript.push_str(&compiled_values::emit(p,elisions,native_f32,&emitter.equality.sums,boundary_readers,&interface["wire"])?);
+    javascript.push_str(&compiled);
+    drop(compiled);
     for (i, f) in p.functions.iter().enumerate() {
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if matches!(f.result, Type::List(_))
@@ -2904,7 +3033,7 @@ export function callOwned(name,args,limits={}){
             .collect::<Vec<_>>()
             .join(",")
     ));
-    javascript.push_str(&format!("export const functionsInto={};\n",call_boundaries::emit(&functions,needs_conversion,call_boundaries::Boundary::Destination)));
+    javascript.push_str(&format!("export const functionsInto={};\n",call_boundaries::emit(functions,needs_conversion,call_boundaries::Boundary::Destination)));
     if internal_cases.is_empty() {
         javascript.push_str("export function callInto(name,args,destination){return functionsInto[name](...args,destination);}\n");
     } else {

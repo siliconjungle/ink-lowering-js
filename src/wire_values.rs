@@ -4,7 +4,11 @@ use ink_core::LangResult;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+// Each checked function can have a distinct argument record even when
+// all it uses is u32. Reserve one reader slot for that signature in each
+// namespace, in addition to the shared allowance for component types.
 pub(super) struct WireValues {
+    limit: usize,
     elisions: BTreeSet<String>,
     sums:super::sum_layout::Sums,
     private: bool,
@@ -12,8 +16,9 @@ pub(super) struct WireValues {
     functions: BTreeMap<String, (String, String)>,
 }
 impl WireValues {
-    pub fn new() -> Self {
+    pub fn new(program: &ink_core::syntax::Program) -> Self {
         Self {
+            limit: super::schema_allowance(program) + program.functions.len(),
             elisions: BTreeSet::new(),
             sums:Default::default(),
             private: false,
@@ -21,8 +26,9 @@ impl WireValues {
             functions: BTreeMap::new(),
         }
     }
-    pub fn private(elisions: &BTreeSet<String>, native_f32: bool) -> Self {
+    pub fn private(program: &ink_core::syntax::Program, elisions: &BTreeSet<String>, native_f32: bool) -> Self {
         Self {
+            limit: super::schema_allowance(program) + program.functions.len(),
             elisions: elisions.clone(),
             sums:Default::default(),
             private: true,
@@ -65,7 +71,7 @@ impl WireValues {
         if let Some((name, _)) = self.functions.get(&key) {
             return Ok(name.clone());
         }
-        if self.functions.len() >= 4096 {
+        if self.functions.len() >= self.limit {
             return Err("literal wire schema limit".into());
         }
         let name = format!(

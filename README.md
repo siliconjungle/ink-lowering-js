@@ -300,8 +300,11 @@ characters retain the fixed primitive semantics. No text cache crosses calls.
 the same checked source with changing remaining arguments. Stable readonly
 bindings and successful Boolean checks can persist through ordinary pure helpers.
 Each syntactic call site lazily owns its helper/cache; sixteen helper levels and
-bounded source emission retain ordinary fallback. Tokens/handles are module-owned,
-inputs are captured and public outputs detach. Source errors retain their ordinary
+bounded source emission retain ordinary fallback. The compiler stops generating
+optional factories once even an empty factory cannot fit the remaining source
+budget. The manifest reports the module source budget for those entries.
+Tokens and handles belong to the module.
+Inputs are captured and public outputs detach. Source errors retain their ordinary
 value meaning; thrown errors are retried. Precondition checks precede cached work.
 There is no algorithm recognizer, global cache or automatic profitability decision.
 See the distribution's `docs/prepared-helpers.md` and retained lifecycle evidence.
@@ -344,13 +347,20 @@ lane is unchanged. See `tests/f32_carriers.rs` and the distribution's
 Emission reuses the text of repeated scalar numeric, Boolean and Unit literals,
 keyed by exact numeric type, bits, float representation and count context. It
 caches no runtime value, object or generated local. New literal text and ordinary
-expression work still spend the normal module pass budget of 200,000.
-The literal text cache retains the same entry bound. Linked applications
-with a state-only public API can spend up to 8,192,000 units across the
-helper graph. Each helper is still limited to 200,000 units. Distinct literals
-and repeated variable work still exhaust those budgets. Literal checking, NaN payload reinterpretation, signed zero,
+expression work still spend the ordinary work budget. Each function can use
+up to 200,000 units. The helper graph shares a budget of 8,192,000 units in
+both modules and linked applications. A module's destination pass has its
+own graph budget and the same per-function cap. The literal text cache
+still holds at most 200,000 entries. Literal checking, NaN payload reinterpretation, signed zero,
 ownership and detached public results retain their existing meanings. See
 `tests/literal_text.rs`; this grants no numerical rewrite or profitability fact.
+
+Converters share interned code across repeated signatures. Each public or
+private converter family has 4,096 helper slots plus one per declared record,
+enum and identifier type. Wire readers also reserve one per function because
+argument field names alone can distinguish two signatures. These allowances
+are bounded by the core declaration limit. They do not change validation,
+snapshot limits or the size of a value the host can supply.
 
 Stateful list `at_or` evaluates the receiver, index and fallback eagerly in source
 order. Returned structured rows retain detached public results, and prepared
@@ -370,3 +380,12 @@ This preserves borrowed getters, failures, prototypes, exact float carriers and
 loop snapshots. Owned records retain ordinary emission. Existing modules that fit
 ordinary emission keep identical output; no core or target limit is raised.
 This is literal code sharing, not a rewrite or a profitability claim.
+
+### Read-only list operations
+
+A checked chain of single-use word filters and maps can feed the wrapping
+sum loop directly. First-element reads of a filtered list keep evaluating
+predicates and maps after the first match. The fallback runs only for a
+missing value. Literal rows that only supply indexed reads can use private
+storage. The public functions keep constructing ordinary arrays. These
+paths preserve getter order and use the full declared types at ABI boundaries.

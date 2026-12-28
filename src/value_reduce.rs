@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Reductions<'a> {
+    limit: usize,
     elisions: &'a BTreeSet<String>,
     sums: &'a super::sum_layout::Sums,
     native_f32: bool,
@@ -16,11 +17,13 @@ pub(super) struct Reductions<'a> {
 
 impl<'a> Reductions<'a> {
     pub fn new(
+        limit: usize,
         elisions: &'a BTreeSet<String>,
         sums: &'a super::sum_layout::Sums,
         native_f32: bool,
     ) -> Self {
         Self {
+            limit,
             elisions,
             sums,
             native_f32,
@@ -40,7 +43,7 @@ impl<'a> Reductions<'a> {
         if let Some(index) = self.indices.get(&key) {
             return Ok(*index);
         }
-        if self.nodes.len() >= 4096 {
+        if self.nodes.len() >= self.limit {
             return Err("reduction schema limit".into());
         }
         let index = self.nodes.len();
