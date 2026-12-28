@@ -857,11 +857,7 @@ impl Emitter<'_> {
                 if ["concat", "scan", "map", "filter", "map_indexed", "zip"]
                     .contains(&method.as_str()) =>
             {
-                let context = if method == "filter" || method == "concat" {
-                    Some(ty)
-                } else {
-                    None
-                };
+                let context = check::method_receiver_context(method, Some(ty));
                 let Type::List(inner) = self.infer(receiver, env, context)? else {
                     return Err("list receiver required".into());
                 };
@@ -1153,11 +1149,7 @@ impl Emitter<'_> {
         env: &Env,
         t: &Type,
     ) -> LangResult<String> {
-        let context = if method == "filter" || method == "concat" {
-            Some(t)
-        } else {
-            None
-        };
+        let context = check::method_receiver_context(method, Some(t));
         let Type::List(inner) = self.infer(xs, env, context)? else {
             unreachable!()
         };
@@ -1902,10 +1894,11 @@ impl Emitter<'_> {
                 }
             }
             Expr::Method(x, n, args)
-                if matches!(self.infer(x, env, None)?, Type::Buffer(_) | Type::Map(..)) =>
+                if matches!(self.infer(x, env, check::method_receiver_context(n, Some(&t)))?, Type::Buffer(_) | Type::Map(..)) =>
             {
-                let xt = self.infer(x, env, None)?;
-                let xv = self.expr(x, env, None)?;
+                let context = check::method_receiver_context(n, Some(&t));
+                let xt = self.infer(x, env, context)?;
+                let xv = self.expr(x, env, context)?;
                 let xv = self.bind(&xv);
                 if n == "filter" {
                     let Type::Buffer(inner) = &xt else {
@@ -2293,11 +2286,11 @@ impl Emitter<'_> {
             }
             Expr::Method(xs, method, args)
                 if matches!(
-                    self.infer(xs, env, None)?,
+                    self.infer(xs, env, check::method_receiver_context(method, Some(&t)))?,
                     Type::Option(_) | Type::Result(..)
                 ) =>
             {
-                let xt = self.infer(xs, env, None)?;
+                let xt = self.infer(xs, env, check::method_receiver_context(method, Some(&t)))?;
                 // Only an immediate fold can consume the private integer
                 // payload. Keep the receiver's evaluation in place and charge
                 // it normally. An escaping Option still needs its regular ABI.
