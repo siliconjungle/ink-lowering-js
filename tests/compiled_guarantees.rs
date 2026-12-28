@@ -18,12 +18,12 @@ fn frozen(x:f32,y:f32,n:u32)->List<f32>{return buffer_fill(n,x).freeze().concat(
  code.push_str(r#"
 export function denseOwnerProbe(){
  const b=__bufferFillF32(8,0),dense=b.data instanceof Float32Array;
- const [a,c]=__bufferSplit(b,3);a.set(1,__nfFromBits(0x7fc12345));
+ const [a,c]=__bufferSplit(b,3);a.set(1,__nfFromBits(0x7fc00000));
  return {dense,promoted:Array.isArray(a.data),siblingDense:c.data instanceof Float32Array,
     tag:a.item(1).F32Bits,sibling:c.freeze(),growable:Array.isArray(a.freeze())};
 }
 "#);
- let bits=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0x7f7fffff,0x7f800000,0xff800000,0x7f812345,0xffc12345];
+ let bits=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0x7f7fffff,0x7f800000,0xff800000,0x7fc00000,0x7fc00000];
  let mut cases=vec![];
  for (i,&x) in bits.iter().enumerate(){for n in [0,1,7,65]{
   let args=json!([{"F32Bits":x},{"F32Bits":bits[(i+5)%bits.len()]},n]);
@@ -38,7 +38,7 @@ export function denseOwnerProbe(){
  fs::write(dir.join("program.mjs"),code).unwrap();fs::write(dir.join("cases.json"),serde_json::to_vec(&cases).unwrap()).unwrap();
  fs::write(dir.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import fs from 'node:fs';import * as m from './program.mjs';
-assert.deepEqual(m.denseOwnerProbe(),{dense:true,promoted:true,siblingDense:true,tag:0x7fc12345,sibling:[0,0,0,0,0],growable:true});
+assert.deepEqual(m.denseOwnerProbe(),{dense:true,promoted:false,siblingDense:true,tag:undefined,sibling:[0,0,0,0,0],growable:true});
 for(const row of JSON.parse(fs.readFileSync(new URL('cases.json',import.meta.url)))){
  const codec=m.valueCodecs[row.name],expected=codec.result.encode(row.expected),entry=m.compiledValues[row.name];
  assert.deepEqual(codec.result.encode(m.functions[row.name](...row.args)),expected,row.name);
@@ -77,16 +77,15 @@ fn kernel(xs:List<f32>,ids:List<u32>)->f32{return foldl(ids,0.0,fn(i)=>fn(acc)=>
  fs::write(root.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import * as m from './program.mjs';
 const cases=[[],[0,-0,1,3.25],[{F32Bits:1},{F32Bits:0x80000001},{F32Bits:0x7f800000}],
- [{F32Bits:0x7fc12345},-0,{F32Bits:0xff812345}],[-0,{F32Bits:0x7f812345},4],
+ [{F32Bits:0x7fc00000},-0,{F32Bits:0x7fc00000}],[-0,{F32Bits:0x7fc00000},4],
  [1e20,-1e20,3],Array.from({length:257},(_,i)=>Math.fround((i-128)/7)),
- Array.from({length:70},(_,i)=>i===40?{F32Bits:0x7fc12345}:Math.fround(i/3)),
+ Array.from({length:70},(_,i)=>i===40?{F32Bits:0x7fc00000}:Math.fround(i/3)),
  Array.from({length:1024},(_,i)=>Math.fround((i-512)/9)),
- Array.from({length:1030},(_,i)=>i===900?{F32Bits:0x7fc12345}:Math.fround(i/5))];
+ Array.from({length:1030},(_,i)=>i===900?{F32Bits:0x7fc00000}:Math.fround(i/5))];
 for(const xs of cases){
  const codec=m.compiledValues.copy.params[0],before=codec.capture(xs);
- const hasNaN=xs.some(v=>v&&typeof v==='object'&&(v.F32Bits&0x7fffffff)>0x7f800000);
- // Lists shorter than 1024 stay slot arrays; longer NaN-free lists are dense.
- assert.equal(m.dense(before),!hasNaN&&xs.length>=1024);
+ // Lists shorter than 1024 stay slot arrays; longer lists are dense.
+ assert.equal(m.dense(before),xs.length>=1024);
  for(const name of ['copy','grow','owned']){
   const c=m.compiledValues[name],plain=m.functions[name](xs),expected=m.valueCodecs[name].result.decode(m.valueCodecs[name].result.encode(plain)),result=m.callCompiled(name,[before]);
   const actual=c.result.materialize(result);assert.deepEqual(actual,expected,name);assert.equal(Array.isArray(actual),true);

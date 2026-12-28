@@ -48,13 +48,13 @@ fn pair(a:Point,b:Point)->List<Point>{return list(a,b);}
 import assert from 'node:assert/strict';
 import * as literal from './literal.mjs';
 import * as generic from './generic.mjs';
-const nan={F32Bits:0x7fc12345},proto=(a,b)=>{const p={};Object.defineProperty(p,'__proto__',{value:a,writable:true,enumerable:true,configurable:true});p.plain=b;return p;};
+const nan={F32Bits:0x7fc00000},proto=(a,b)=>{const p={};Object.defineProperty(p,'__proto__',{value:a,writable:true,enumerable:true,configurable:true});p.plain=b;return p;};
 const point=(x,y)=>({x,y}),shared=point(1.5,-0);
 const inputs=[
  ['point',()=>[point(0.1,nan)]],
  ['offset',()=>[point(-0,3)]],
  ['proto',()=>[proto(2.5,nan)]],
- ['line',()=>[{from:point(1,2),to:point(3,nan),label:'雪',weight:{F64Bits:'0x7ff8000000000001'}}]],
+ ['line',()=>[{from:point(1,2),to:point(3,nan),label:'雪',weight:{F64Bits:'0x7ff8000000000000'}}]],
  ['line',()=>{const p=point(4,5);return [{from:p,to:p,label:'',weight:-0}];}],
  ['bag',()=>[{points:[shared,point(2,3),shared],first:{Some:shared},exact:{Int:'-12345678901234567890'},proto:proto(nan,1)}]],
  ['bag',()=>[{points:[],first:{None:null},exact:{Int:'0'},proto:proto(0,0)}]],
@@ -108,7 +108,7 @@ assert.ok(outcome(literal,'point',[null]).error);
 for(const module of [literal,generic]){
  assert.deepStrictEqual(module.call('point',[point(Infinity,1)]),{x:{F32Bits:0x7f800000},y:1});
  assert.strictEqual(module.call('point',[point(0.1,1)]).x,Math.fround(0.1));
- assert.deepStrictEqual(module.call('points',[[point(nan,1),point(2,3)]]),[{x:1,y:{F32Bits:0x7fc12345}},{x:3,y:2}]);
+ assert.deepStrictEqual(module.call('points',[[point(nan,1),point(2,3)]]),[{x:1,y:{F32Bits:0x7fc00000}},{x:3,y:2}]);
 }
 assert.equal(compared,inputs.length);
 "#,

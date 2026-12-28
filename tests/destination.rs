@@ -94,7 +94,7 @@ fn nested_list_destinations_and_list_lookup_fallback_preserve_f32_bits() {
     let m = CheckedModule::from_source(p.clone()).unwrap();
     let emission = ink_lowering_js::lower(&m).unwrap();
     let inner = eval::Value::List(
-        [0x80000000, 0x7fc12345, 0xffc54321, 0x7f800000, 1]
+        [0x80000000, 0x7fc00000, 0x7fc00000, 0x7f800000, 1]
             .into_iter()
             .map(eval::Value::F32)
             .collect(),

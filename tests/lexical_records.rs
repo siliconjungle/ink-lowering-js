@@ -47,7 +47,7 @@ fn choose_field(x:f32,y:f32,n:u32)->f32 {
         cases.push(json!({"name":name,"args":args,"expected":expected}));
     };
     for bits in [
-        0_u32, 0x80000000, 0x3e800000, 0x7f800000, 0xff800000, 0x7fc01234, 0x7fa04321,
+        0_u32, 0x80000000, 0x3e800000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7fc00000,
     ] {
         let x = json!({"F32Bits":bits});
         for n in [0_u32, 1, u32::MAX] {

@@ -52,7 +52,7 @@ impl Emitter<'_> {
         if let Expr::Binary(op, a, b) = e {
             if arithmetic(op) {
                 // Same per-node source/depth accounting as the ordinary entry.
-                if self.depth >= EXPRESSION_DEPTH {
+                if self.depth >= ink_core::nesting::limit(EXPRESSION_DEPTH) {
                     return Err("JavaScript expression emission depth budget exceeded".into());
                 }
                 if self.budget == 0 { return Err("JavaScript emission budget exceeded".into()); }

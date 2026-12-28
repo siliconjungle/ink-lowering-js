@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, eval, syntax::parse};
 use serde_json::{json, Value};
 use std::{fs, process::Command};
@@ -18,8 +20,8 @@ fn sealed_partial_calls_retain_only_stable_readonly_values_in_source_order() {
   ("edited",json!([[1,2,3],[7,2,9]])),("edited",json!([[1,2,3],[9,7,11]])),
   ("transformed",json!([[1,2,4294967295u32],3])),("transformed",json!([[1,2,4294967295u32],7])),
   ("shadowed",json!([[1,2,3],[8,9]])),("shadowed",json!([[1,2,3],[17]])),
-  ("floating",json!([[0.0,-0.0,{"F32Bits":0x7fc12345u32},{"F32Bits":1}],true])),
-  ("floating",json!([[0.0,-0.0,{"F32Bits":0x7fc12345u32},{"F32Bits":1}],false])),
+  ("floating",json!([[0.0,-0.0,{"F32Bits":0x7fc00000u32},{"F32Bits":1}],true])),
+  ("floating",json!([[0.0,-0.0,{"F32Bits":0x7fc00000u32},{"F32Bits":1}],false])),
   ("checked",json!([[1,2,3],[0,1,2,7],true])),("plain",json!([u32::MAX])),
  ]{
   let f=module.program().functions.iter().find(|f|f.name==name).unwrap();
@@ -29,7 +31,7 @@ fn sealed_partial_calls_retain_only_stable_readonly_values_in_source_order() {
  }
  let code=ink_lowering_js::lower(&module).unwrap().javascript;
  let root=std::env::temp_dir().join(format!("ink-prepared-residual-{}",std::process::id()));fs::create_dir_all(&root).unwrap();
- fs::write(root.join("program.mjs"),code).unwrap();fs::write(root.join("cases.json"),serde_json::to_vec(&cases).unwrap()).unwrap();
+ fs::write(root.join("program.mjs"),code).unwrap();fs::write(root.join("cases.json"),serde_json::to_vec(&nan::canonical(serde_json::json!(cases))).unwrap()).unwrap();
  fs::write(root.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import fs from 'node:fs';import * as m from './program.mjs';
 const cases=JSON.parse(fs.readFileSync(new URL('cases.json',import.meta.url))),codecs=m.compiledValues;

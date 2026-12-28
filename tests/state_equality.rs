@@ -15,7 +15,7 @@ query q_rows(a:Row,b:Row)->Bool {return a==b;}
 "#;
     let module=CheckedModule::from_source(parse(source).unwrap()).unwrap();
     let mut cases=Vec::<Value>::new();
-    for (a,b) in [(0u32,0x80000000u32),(0x7fc12345,0x7fc12345),(0x7fc12345,0x7fc12346),(0x3fc00000,0x3fc00000)] {
+    for (a,b) in [(0u32,0x80000000u32),(0x7fc00000,0x7fc00000),(0x7fc00000,0x7fc00000),(0x3fc00000,0x3fc00000)] {
         let pair=[json!({"F32Bits":a}),json!({"F32Bits":b})];
         for name in ["scalar","lists","rows"] {
             let args=match name {"scalar"=>json!(pair),"lists"=>json!([[pair[0].clone()],[pair[1].clone()]]),_=>json!([{"bits":[pair[0].clone()],"flag":true},{"bits":[pair[1].clone()],"flag":true}])};

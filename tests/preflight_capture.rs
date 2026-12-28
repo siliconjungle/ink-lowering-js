@@ -31,7 +31,7 @@ import * as baseline from './baseline.mjs';import * as optimized from './fast.mj
 for(const mode of ['invoke','prepared','bound']){
  const ordinary=baseline.createState(),fast=optimized.createState();
  const call=(state,name,args)=>mode==='prepared'?state.invokePrepared(state.prepare(name,args)):mode==='bound'?state.bind(name)(...args):state.invoke(name,args);
- for(const bits of [0,0x80000000,0x7fc12345,0x7f800000,0xff800000,1,0x3f800000]){
+ for(const bits of [0,0x80000000,0x7fc00000,0x7f800000,0xff800000,1,0x3f800000]){
   const scalar={F32Bits:bits},row={scalar,values:[scalar,scalar]},before=structuredClone(row);
   for(const [name,args]of [['single',[scalar]],['put',[0,row,false]],['put',[0,row,true]]]){
    assert.deepEqual(call(fast,name,args),call(ordinary,name,args),mode+' complete reply');

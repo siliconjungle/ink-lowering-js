@@ -59,7 +59,7 @@ for(const file of files){
   for(const compact of [false,true]){const a=flat.valueCodecs[name],b=ordinary.valueCodecs[name],request=(compact?a.arguments.compact():a.arguments).encode({x});assert.deepEqual((compact?flat.callCompact:flat.callBinary)(name,request),(compact?ordinary.callCompact:ordinary.callBinary)(name,request));assert.deepEqual(compact?binding.result.encodeCompact(reply):binding.result.encode(reply),(compact?b.result.compact():b.result).encode(expected));}
  }
  for(const x of [{Ok:{Ok:3}},{Ok:{Err:{Ok:true}}},{Ok:{Err:{Err:{Int:'-999999999999999999999999'}}}},{Err:{Ok:'tail'}},{Err:{Err:false}}])assert.deepEqual(flat.callOwned('left',[x]),ordinary.callOwned('left',[x]));
- const leafCases=[{Ok:{F32Bits:0x80000000}},{Ok:{F32Bits:0x7fc01234}},{Err:{Ok:{Int:'-999999999999999999999999'}}},{Err:{Err:{payload:{Ok:{}}}}},{Err:{Err:{payload:{Err:{item0:[{payload:{Ok:{}}}]}}}}}];
+ const leafCases=[{Ok:{F32Bits:0x80000000}},{Ok:{F32Bits:0x7fc00000}},{Err:{Ok:{Int:'-999999999999999999999999'}}},{Err:{Err:{payload:{Ok:{}}}}},{Err:{Err:{payload:{Err:{item0:[{payload:{Ok:{}}}]}}}}}];
  for(const x of leafCases){
   assert.deepEqual(flat.createState().invoke('float_copy',[x]),ordinary.createState().invoke('float_copy',[x]));
   const expected=ordinary.callOwned('leafs',[x]);assert.deepEqual(flat.callOwned('leafs',[x]),expected);

@@ -110,7 +110,7 @@ impl Writers<'_> {
                 if self.native_f32 {
                     "writer.word(__nfBits(value));".into()
                 } else {
-                    "writer.word(value);".into()
+                    "writer.word(__bits(__float(value)));".into()
                 }
             }
             "int" => "writer.text(value.toString(),compact);".into(),

@@ -10,7 +10,7 @@ const cases=[
  [{kind:'u32'},[0,4294967295,-1,1.5,'1',NaN]],
  [{kind:'i32'},[-2147483648,2147483647,-0,2147483648]],
  [{kind:'u64'},[0n,18446744073709551615n,'18446744073709551615',-1n,9007199254740992]],
- [{kind:'f32'},[-0,1.5,{F32Bits:0x7fc12345},{F32Bits:0x80000000},{F32Bits:-1},Infinity]],
+ [{kind:'f32'},[-0,1.5,{F32Bits:0x7fc00000},{F32Bits:0x80000000},{F32Bits:-1},Infinity]],
  [{kind:'int'},[{Int:'-12345678901234567890'},3n,'3',{Int:'x'}]],
  [{kind:'bool'},[true,false,0]], [{kind:'unit'},[null,undefined]],
  [{kind:'string'},['ok','\ud800',12]],
@@ -25,7 +25,7 @@ cases.push([{kind:'ref',name:'Node'},[
  {value:7,next:{None:null}},
 ]]);
 const row={kind:'record',name:'Row',fields:[{name:'values',type:{kind:'list',element:{kind:'f32'}}},{name:'__proto__',type:{kind:'string'}}]};
-const host={values:[-0,{F32Bits:0x7fc12345}],['__proto__']:'own'};
+const host={values:[-0,{F32Bits:0x7fc00000}],['__proto__']:'own'};
 cases.push([row,[host,{values:[]},{values:[],['__proto__']:'own',extra:1},null]]);
 const outcome=(fn,value,budget,depth)=>{try{return {value:fn(value,budget,depth)};}catch(e){return {error:e.message};}};
 for(const [type,values]of cases){

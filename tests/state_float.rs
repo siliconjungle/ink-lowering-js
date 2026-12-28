@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, stateful::Runtime, syntax::parse};
 use serde_json::json;
 use std::{fs,process::Command};
@@ -27,15 +29,15 @@ change remember(x:f32)->f32 emits(scalar){emit scalar(x);return arithmetic(x,1.0
     let module=CheckedModule::from_source(parse(source).unwrap()).unwrap();
     let emitted=ink_lowering_js::lower(&module).unwrap();
     assert_eq!(emitted.manifest["f32_storage"],"exact-u32-bits");
-    assert_eq!(emitted.manifest["f32_computation"],"native-number-with-exact-nonfinite-tags");
+    assert_eq!(emitted.manifest["f32_computation"],"native-number");
     assert!(emitted.javascript.contains("function __stateFn"));
     let mut runtime=Runtime::from_checked(&module).unwrap();
-    let mut bits=vec![0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7f800001,0x7fc12345,0xffc12345];
+    let mut bits=vec![0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x7fc00000];
     let mut seed=83u32;for _ in 0..16{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);bits.push(seed);}
     let mut history=vec![];
     for (i,b) in bits.iter().enumerate(){
         let a=json!({"F32Bits":b});let other=json!({"F32Bits":bits[(i+3)%bits.len()]});
-        let p=json!({"x":a,"values":[a,other],"pair":[a,other],"maybe":if i%2==0{json!({"Some":a})}else{json!({"None":null})},"outcome":if i%3==0{json!({"Ok":a})}else{json!({"Err":{"Some":other}})},"wide":{"F64Bits":if i%2==0{"9223372036854775808"}else{"9221120237041095220"}}});
+        let p=json!({"x":a,"values":[a,other],"pair":[a,other],"maybe":if i%2==0{json!({"Some":a})}else{json!({"None":null})},"outcome":if i%3==0{json!({"Ok":a})}else{json!({"Err":{"Some":other}})},"wide":{"F64Bits":if i%2==0{"9223372036854775808"}else{"9221120237041090560"}}});
         for (name,args) in [("put",json!([p,false])),("read",json!([])),("put",json!([p,true])),("read",json!([])),("direct",json!([a])),("via",json!([a,other])),("remember",json!([a]))]{
             let before=runtime.checkpoint_portable().unwrap();
             let reply=runtime.invoke_json(name,&args).unwrap().json();
@@ -44,9 +46,9 @@ change remember(x:f32)->f32 emits(scalar){emit scalar(x);return arithmetic(x,1.0
             history.push(json!({"name":name,"args":args,"reply":reply,"snapshot":snapshot}));
         }
     }
-    let xs=json!([{"F32Bits":0x80000000u32},{"F32Bits":0x7f800001u32},1.5,-2.0]);
+    let xs=json!([{"F32Bits":0x80000000u32},{"F32Bits":0x7fc00000u32},1.5,-2.0]);
     let args=json!([xs]);let reply=runtime.invoke_json("workers",&args).unwrap().json();
-    history.push(json!({"name":"workers","args":args,"reply":reply,"snapshot":runtime.checkpoint_portable().unwrap()}));
+    history.push(json!({"name":"workers","args":args,"reply":nan::canonical(reply),"snapshot":runtime.checkpoint_portable().unwrap()}));
     let root=std::env::temp_dir().join(format!("ink-state-native-float-{}",std::process::id()));fs::create_dir_all(&root).unwrap();
     fs::write(root.join("program.mjs"),emitted.javascript).unwrap();
     fs::write(root.join("history.json"),serde_json::to_vec(&history).unwrap()).unwrap();
@@ -57,7 +59,7 @@ const normalize=v=>typeof v==='bigint'?String(v):typeof v==='number'&&Number.isI
 // entering the helper. Borrowed pure-only entries keep their separate contract.
 const input=structuredClone(history[0].args[0]);input.x=1+2**-25;input.values=[.1,-.1];input.pair=[2**24+1,-(2**-150)];
 const output=m.functions.copy(input);assert.equal(output.x,Math.fround(input.x));assert.deepEqual(output.values,input.values.map(Math.fround));assert.deepEqual(output.pair,input.pair.map(Math.fround));
-let reads=0;const tagged={get F32Bits(){reads++;return 0x7f812345;}};input.x=tagged;assert.deepEqual(m.functions.copy(input).x,{F32Bits:0x7f812345});assert.equal(reads,1);
+let reads=0;const tagged={get F32Bits(){reads++;return 0x7fc00000;}};input.x=tagged;assert.deepEqual(m.functions.copy(input).x,{F32Bits:0x7fc00000});assert.equal(reads,1);
 assert.deepEqual(m.functions.device([-1,0,1]),[-1,1,3]);
 for(const mode of ['invoke','prepared','bound']){
  const state=m.createState(),bindings=new Map();

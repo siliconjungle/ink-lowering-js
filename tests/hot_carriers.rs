@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, eval, syntax::parse};
 use ink_lowering_js::{lower, lower_application};
 use serde_json::json;
@@ -51,13 +53,13 @@ fn edited(a:f64,b:f64)->List<f64>{
 }"#;
 
 #[test]
-fn immutable_numbers_skip_only_redundant_unboxing() {
+fn binary64_arithmetic_uses_plain_numbers() {
     let module = CheckedModule::from_source(parse(NUMBERS).unwrap()).unwrap();
     let mut js = lower(&module).unwrap().javascript;
-    // The only unknown operands in curve are its two parameters.
+    // Binary64 arithmetic is the host's, with no carrier test on any operand.
     let curve = function(&js, 0);
-    assert_eq!(curve.matches("__dfNumber(").count(), 2, "{curve}");
-    assert!(function(&js, 1).contains("__dfNeg("));
+    assert!(!curve.contains("typeof") && !curve.contains("__df"), "{curve}");
+    assert!(function(&js, 1).contains("(-v"));
     let program = module.program();
     let bits = [
         0u64,
@@ -67,8 +69,8 @@ fn immutable_numbers_skip_only_redundant_unboxing() {
         0x7fefffffffffffff,
         0x7ff0000000000000,
         0xfff0000000000000,
-        0x7ff0000000001234,
-        0xfff8000000005678,
+        0x7ff8000000000000,
+        0x7ff8000000000000,
     ];
     let mut cases = Vec::new();
     for (i, a) in bits.iter().enumerate() {
@@ -89,7 +91,7 @@ fn immutable_numbers_skip_only_redundant_unboxing() {
         }
     }
     js.push_str("\nimport strict from 'node:assert/strict';\nconst cases=");
-    js.push_str(&serde_json::to_string(&cases).unwrap());
+    js.push_str(&serde_json::to_string(&nan::canonical(json!(cases))).unwrap());
     js.push_str(
         r#";
 for (const [name,args,expected] of cases) {
@@ -134,7 +136,7 @@ query remaining()->List<u32>{{return keys();}}"#
 import strict from 'node:assert/strict';
 const instance=createState();
 strict.deepEqual(instance.invoke_json('probe',[3,7]).result,[7,3,4,4,4]);
-const tag={F32Bits:0x7fc12345};
+const tag={F32Bits:0x7fc00000};
 strict.deepEqual(instance.invoke_json('packed',[tag]).result,[tag,2,-0,2,7]);
 strict.deepEqual(instance.invoke_json('remaining',[]).result,[5]);"#,
         );
@@ -350,7 +352,7 @@ strict.deepEqual(__fn5(h),{x:3,y:6});
 strict.deepEqual(__fn6(2),{x:3,y:5});
 strict.deepEqual(__fn8(2),[3,5]);
 strict.deepEqual(__fn8(4294967295),[0,2]);
-const payload={F64Bits:'9218868437227409972'};
+const payload={F64Bits:'9221120237041090560'};
 strict.deepEqual(__fn11(payload,-0),payload);
 strict.ok(Object.is(__fn11(-0,payload),-0));"#,
     );
@@ -427,7 +429,7 @@ fn observe(p:Probe)->u32{return u32_from_f64(p.value).fold(fn(n)=>n+p.hit,fn(uni
         18446744073709551616.0,
         f64::INFINITY,
         f64::NEG_INFINITY,
-        f64::from_bits(0x7ff0000000001234),
+        f64::from_bits(0x7ff8000000000000),
     ] {
         for (i, f) in p.functions.iter().take(6).enumerate() {
             let arg = if i < 3 {
@@ -446,7 +448,7 @@ fn observe(p:Probe)->u32{return u32_from_f64(p.value).fold(fn(n)=>n+p.hit,fn(uni
         }
     }
     js.push_str("\nimport strict from 'node:assert/strict';\nconst cases=");
-    js.push_str(&serde_json::to_string(&cases).unwrap());
+    js.push_str(&serde_json::to_string(&nan::canonical(json!(cases))).unwrap());
     js.push_str(r#";
 for (const [name,arg,expected] of cases) {
  const f=compiledValues[name],v=f.params[0].capture(arg);
@@ -481,7 +483,7 @@ strict.deepEqual(left.freeze(),[1,2,4294967295]);
 strict.deepEqual(right.freeze(),[3,4]);
 strict.deepEqual(right.truncate(1).push(-0).freeze(),[3,-0]);
 strict.deepEqual(__bufferAppend(left,right).push(9).freeze(),[1,2,4294967295,3,-0,9]);
-const typed=__bufferFillF32(4,1.5),tag={F32Bits:0x7fc00001};
+const typed=__bufferFillF32(4,1.5),tag={F32Bits:0x7fc00000};
 strict.deepEqual(typed.pop().push(tag).push(-0).freeze(),[1.5,1.5,1.5,tag,-0]);
 strict.ok(Array.isArray(typed.data));
 const [a,b]=__bufferSplit(__bufferFillF32(3,4.5),1);

@@ -44,7 +44,7 @@ change lazy(x:f64,y:f64,flag:Bool)->Bool reads(Count) writes(Values,Count) emits
             Box::new(Expr::Call("remember".into(),vec![var("y")]))))];
     let module = CheckedModule::from_source(p).unwrap();
     let mut reference = Runtime::from_checked(&module).unwrap();
-    let numbers = [0u64, 1 << 63, 1, 0x3ff0000000000001, 0x7ff0000000000000, 0x7ff0000000001234];
+    let numbers = [0u64, 1 << 63, 1, 0x3ff0000000000001, 0x7ff0000000000000, 0x7ff8000000000000];
     let mut cases = vec![];
     for (i, bits) in numbers.into_iter().enumerate() {
         for (first, second, flag) in [(false,false,true),(true,false,true),(false,true,true),(false,false,false)] {

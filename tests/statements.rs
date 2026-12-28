@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{
     core::CheckedModule,
     eval,
@@ -9,7 +11,7 @@ use std::{fs, process::Command};
 fn expected(v: &eval::Value) -> Value {
     match v {
         eval::Value::U64(n) => json!(n.to_string()),
-        eval::Value::F32(n) => json!(n),
+        eval::Value::F32(n) => json!(nan::bits32(*n)),
         eval::Value::Vector(xs) | eval::Value::List(xs) => xs.iter().map(expected).collect(),
         eval::Value::Record(_, fs) => fs.iter().map(|(n, v)| (n.clone(), expected(v))).collect(),
         _ => v.json(),
@@ -242,8 +244,8 @@ fn wide(xs:List<u64>)->List<Bool>{return xs.map_indexed(fn(i)=>fn(x)=>x>1);}
         0,
         0x80000000u32,
         1,
-        0x7fc12345,
-        0xffc54321,
+        0x7fc00000,
+        0x7fc00000,
         0x7f800000,
         0xff800000,
     ] {

@@ -63,7 +63,7 @@ try{
 // Conversion memoization still captures a repeated raw tag once per invocation
 // in the eager/captured lanes, including when the tag is used twice.
 if(mode==='captured'||mode==='bits'){
- let reads=0;const tag={get F32Bits(){reads++;return 0x7fc12345;}};
+ let reads=0;const tag={get F32Bits(){reads++;return 0x7fc00000;}};
  m.functions.pair(tag,tag);assert.equal(reads,1);m.functions.pair(tag,tag);assert.equal(reads,2);
  const result=[];m.functionsInto.pair(tag,tag,result);assert.equal(reads,3);
 }

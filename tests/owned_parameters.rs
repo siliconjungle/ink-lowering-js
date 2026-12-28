@@ -20,7 +20,7 @@ fn parallel(xs:List<f32>,x:f32,n:u32)->List<Out>{let keys:List<u32>=[0,1,2];retu
 "#.to_owned();
  source+=&format!("fn wide(b:Buffer<f32>)->Buffer<f32>{{let xs:List<f32>=[{}];return b.push(xs.at_or(9,0.0));}}fn fallback(xs:List<f32>,x:f32,n:u32)->Out{{return Out{{values:wide(buffer(xs)).freeze(),shared:xs,indexed:[]}};}}",vec!["0.0";530].join(","));
  let directory=std::env::temp_dir().join(format!("ink-owned-parameters-{}",std::process::id()));fs::create_dir_all(&directory).unwrap();
- let bits=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0xbf800002,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7f800001,0x7fc12345,0xffc12345,0x4b800000];
+ let bits=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0xbf800002,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x7fc00000,0x4b800000];
  for mode in ["native","bits"]{
   let source=if mode=="bits"{format!("{source}\nstate Rows:Table<u32,List<f32>>=Table.empty();")}else{source.clone()};
   let checked=CheckedModule::from_source(parse(&source).unwrap()).unwrap();let mut cases=vec![];

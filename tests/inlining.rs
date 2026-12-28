@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{
     core::CheckedModule,
     eval,
@@ -159,7 +161,7 @@ fn cases(p: &Program) -> Vec<(String, Vec<eval::Value>, eval::Value)> {
         }
     }
     for bits in [
-        0u32, 0x80000000, 1, 0x7fc12345, 0xffc54321, 0x7f800000, 0xff800000,
+        0u32, 0x80000000, 1, 0x7fc00000, 0x7fc00000, 0x7f800000, 0xff800000,
     ] {
         add("fp_root".into(), vec![eval::Value::F32(bits)]);
         add(
@@ -223,7 +225,7 @@ fn wire(v: &eval::Value) -> Value {
 }
 fn expected(v: &eval::Value) -> Value {
     match v {
-        eval::Value::F32(n) => json!(n),
+        eval::Value::F32(n) => json!(nan::bits32(*n)),
         eval::Value::List(xs) | eval::Value::Vector(xs) => xs.iter().map(expected).collect(),
         eval::Value::Record(_, fs) => fs.iter().map(|(n, v)| (n.clone(), expected(v))).collect(),
         _ => wire(v),

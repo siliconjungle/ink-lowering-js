@@ -94,20 +94,19 @@ fn record_key(name: &str) -> String {
     }
 }
 // Decimal literals round-trip finite binary64 values, including signed zero.
-// NaN payloads still need the immutable raw-bit carrier; a JS NaN cannot retain
-// every signaling/quiet payload through the host representation.
 pub(crate) fn double_literal(bits: u64) -> String {
     let value = f64::from_bits(bits);
-    if value.is_finite() { format!("{value:?}") }
-    else { format!("__dfFromBits({bits}n)") }
+    if value.is_finite() { format!("{value:?}") } else { nonfinite(value) }
+}
+fn nonfinite(value: f64) -> String {
+    if value.is_nan() { "NaN" } else if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned()
 }
 // Every finite binary32 value embeds exactly in binary64. Spell that binary64
 // value directly; formatting the f32 itself could instead round to a different
-// JS Number (for example 0.1). Keep nonfinite payloads in the raw-bit carrier.
+// JS Number (for example 0.1).
 fn float_literal(bits: u32) -> String {
     let value = f32::from_bits(bits);
-    if value.is_finite() { format!("{:?}", f64::from(value)) }
-    else { format!("__nfFromBits({bits})") }
+    if value.is_finite() { format!("{:?}", f64::from(value)) } else { nonfinite(f64::from(value)) }
 }
 // Describing a type serializes the program's declarations. One emission
 // describes thousands of types of one program, so `lower_with_layout`
@@ -174,7 +173,7 @@ fn arithmetic(op: &str, a: &str, b: &str, t: &Type) -> String {
             }
         }
         Type::F32 => format!("__bits(__float({a}) {op} __float({b}))"),
-        Type::F64 => format!("(__dfNumber({a}) {op} __dfNumber({b}))"),
+        Type::F64 => format!("(({a}) {op} ({b}))"),
         _ => unreachable!("checked arithmetic type"),
     }
 }
@@ -332,9 +331,10 @@ impl<'a> TypedEquality<'a> {
     // Fixed structural equality compares contained F32 bits in either carrier;
     // top-level scalar F32 equality alone uses IEEE comparison.
     fn expr(&mut self, t: &Type, a: &str, b: &str) -> LangResult<String> {
-        if *t==Type::F64{return Ok(format!("(__dfBits({a})===__dfBits({b}))"));}
+        // Stored-value identity: a NaN equals itself and the zeros differ.
+        if *t==Type::F64{return Ok(format!("Object.is({a},{b})"));}
         if self.native_f32 && *t == Type::F32 {
-            return Ok(format!("(__nfBits({a})===__nfBits({b}))"));
+            return Ok(format!("Object.is({a},{b})"));
         }
         let key = serde_json::to_string(t).map_err(|e| e.to_string())?;
         if let Some((name, _)) = self.equalities.get(&key) {
@@ -680,10 +680,9 @@ impl Emitter<'_> {
     }
     fn arithmetic(&self, op: &str, a: &str, b: &str, t: &Type) -> String {
         if *t == Type::F64 {
-            format!("({} {op} {})", self.local_values.double_number(a), self.local_values.double_number(b))
+            format!("({a} {op} {b})")
         } else if self.native_f32 && *t == Type::F32 {
-            let number = |v: &str| if self.f32_numbers.contains(v) { v.to_owned() } else { format!("__nfNumber({v})") };
-            format!("Math.fround({} {op} {})", number(a), number(b))
+            format!("Math.fround({a} {op} {b})")
         } else { arithmetic(op,a,b,t) }
     }
     /// One element read by an ordered sum over a whole list. A pure-only
@@ -1114,11 +1113,11 @@ impl Emitter<'_> {
         if self.native_f32 && matches!(sink, Sink::Sum) && *t == Type::F32 {
             self.f32_numbers.insert(out.clone());
         }
-        // F32 list elements may be numbers or tagged NaN payloads, so each read
-        // is normalised and each use checks its carrier. When every F32 source
-        // is plain numbers (one scan, or a Float32Array) and every captured F32
-        // scalar is a number, a second copy of the loop reads Math.fround(x)
-        // and uses the values directly. Both copies compute the same values.
+        // A borrowed host F32 list may hold Numbers or public {F32Bits} values,
+        // so each read decodes its element. When every source is plain numbers
+        // (one scan, or a Float32Array) a second copy of the loop reads
+        // Math.fround(x) instead. Both copies compute the same values. Captured
+        // inputs were decoded at the boundary and need only the plain loop.
         let mut plain = vec![];
         // A standalone filter previously loaded each input exactly once.
         // Do not introduce a preliminary plain-number scan for that case.
@@ -1130,23 +1129,15 @@ impl Emitter<'_> {
             self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &[])?;
             return Ok(Some(out));
         }
-        let mut captured = BTreeSet::new();
-        for (_, callback, _) in &p.stages {
-            for name in ink_core::analysis::free_variables(callback) {
-                if let Some((js, Type::F32)) = env.get(&name) {
-                    captured.insert(js.clone());
-                }
-            }
+        if self.captured_f32 {
+            self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &plain)?;
+            return Ok(Some(out));
         }
-        let guard = plain.iter().map(|xs| format!("__nfPlain({xs})"))
-            .chain(captured.iter().map(|v| format!("typeof {v}==='number'")))
-            .collect::<Vec<_>>().join("&&");
+        let guard = plain.iter().map(|xs| format!("__nfPlain({xs})")).collect::<Vec<_>>().join("&&");
         // No binding made inside one copy may be reused by the other.
         let shared = std::mem::replace(&mut self.local_values.enabled, false);
         let saved = (self.f32_numbers.clone(), self.normalized_f32.clone());
         self.line(format!("if({guard}){{"));
-        self.f32_numbers.extend(captured.iter().cloned());
-        self.normalized_f32.extend(captured.iter().cloned());
         self.fused_loop(p, env, types, &xs, &second, &len, inner, &out, &sink, t, filtered, &plain)?;
         (self.f32_numbers, self.normalized_f32) = saved;
         self.line("}else{");
@@ -1454,7 +1445,7 @@ impl Emitter<'_> {
     }
     fn expr_carrier(&mut self, e: &Expr, env: &Env, want: Option<&Type>, usage: ExprUse) -> LangResult<String> {
         // Optional rewrites must also stay within the checked depth bound.
-        if self.depth >= EXPRESSION_DEPTH {
+        if self.depth >= ink_core::nesting::limit(EXPRESSION_DEPTH) {
             return Err("JavaScript expression emission depth budget exceeded".into());
         }
         self.depth += 1;
@@ -1557,11 +1548,11 @@ impl Emitter<'_> {
                 let value = self.expr(a, env, Some(&t))?;
                 let value = self.bind(&value);
                 if t == Type::F32 && self.native_f32 {
-                    format!("__nfNeg({value})")
+                    format!("(-{value})")
                 } else if t == Type::F32 {
                     format!("(({value} ^ 2147483648) >>> 0)")
                 } else if t == Type::F64 {
-                    format!("__dfNeg({value})")
+                    format!("(-{value})")
                 } else {
                     self.arithmetic("-", zero(&t), &value, &t)
                 }
@@ -1811,11 +1802,7 @@ impl Emitter<'_> {
                     )
                 } else {
                     let (av, bv) = if at == Type::F32 {
-                        let number = |v: &str| if self.native_f32 && self.f32_numbers.contains(v) { v.to_owned() }
-                            else { format!("{}({v})", if self.native_f32 {"__nfNumber"} else {"__float"}) };
-                        (number(&av), number(&bv))
-                    } else if at==Type::F64 {
-                        (self.local_values.double_number(&av), self.local_values.double_number(&bv))
+                        if self.native_f32 { (av, bv) } else { (format!("__float({av})"), format!("__float({bv})")) }
                     } else {
                         (av, bv)
                     };
@@ -1831,9 +1818,8 @@ impl Emitter<'_> {
                 let first=ink_core::primitives::input_type(n,args.first(),|a|self.infer(a,env,None))?;
                 let (params,_)=ink_core::primitives::signature(n,first.as_ref())?;
                 let values=args.iter().zip(params).map(|(a,t)|self.expr(a,env,Some(&t))).collect::<LangResult<Vec<_>>>()?;
-                crate::primitives::expression_with_double(n, &values, first.as_ref(), self.native_f32,
-                    usage == ExprUse::FoldInteger,
-                    |value| self.local_values.double_number(value))?
+                crate::primitives::expression_with_carrier(n, &values, first.as_ref(), self.native_f32,
+                    usage == ExprUse::FoldInteger)?
             }
             Expr::Call(n, args) if ["vec2", "vec3", "vec4"].contains(&n.as_str()) => {
                 let Type::Vector(inner, _) = &t else {
@@ -2636,14 +2622,8 @@ fn lower_with_layout_inner(
             pending.push((&function.body, 0));
             while let Some((expr, depth)) = pending.pop() {
                 if depth >= 47 {
-                    return std::thread::scope(|scope| {
-                        let worker = std::thread::Builder::new()
-                            .name("ink-js-emission".into())
-                            .stack_size(32 * 1024 * 1024)
-                            .spawn_scoped(scope, emit)
-                            .map_err(|e| format!("cannot start JavaScript emitter: {e}"))?;
-                        worker.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
-                    });
+                    return ink_core::nesting::with_headroom(32 << 20, emit)
+                        .map_err(|e| format!("cannot start JavaScript emitter: {e}"))?;
                 }
                 pending.extend(ink_core::analysis::children(expr).into_iter().map(|child| (child, depth + 1)));
             }
@@ -3039,8 +3019,8 @@ fn emit_indexed(
     drop(input_types);
     interface["private_record_elisions"]=json!(elisions);
     interface["private_sum_spines"]=json!(sum_types);
-    interface["f32_storage"] = json!(if has_state || !native_f32 {"exact-u32-bits"} else {"native-number-with-exact-nonfinite-tags"});
-    interface["f32_computation"] = json!(if native_f32 {"native-number-with-exact-nonfinite-tags"} else {"exact-u32-bits"});
+    interface["f32_storage"] = json!(if has_state || !native_f32 {"exact-u32-bits"} else {"native-number"});
+    interface["f32_computation"] = json!(if native_f32 {"native-number"} else {"exact-u32-bits"});
     // These are the complete logical declarations. Projected carrier
     // descriptors live separately in input_types and cannot define the ABI.
     interface["wire"] = ink_abi::wire_contract::described_contract(

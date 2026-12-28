@@ -46,7 +46,7 @@ for(const flag of [true,false]){assert.equal(f.chosen(raw(),raw(),flag),expected
 assert.equal(f.parameter([1,16777217,0.1]),expected);
 // Exceptional values keep their meaning: a tagged NaN payload is a NaN
 // operand, an infinity is read from its exact bits, and -0 stays -0.
-const nan=f.field({xs:[1,{F32Bits:0x7fa12345}],key:1});
+const nan=f.field({xs:[1,{F32Bits:0x7fc00000}],key:1});
 assert.deepStrictEqual(nan,{F32Bits:0x7fc00000});
 assert.deepStrictEqual(f.field({xs:[1,{F32Bits:0x7f800000}],key:1}),{F32Bits:0x7f800000});
 assert.ok(Object.is(f.field({xs:[],key:1}),0));

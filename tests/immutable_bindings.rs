@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, eval, syntax::parse};
 use serde_json::json;
 use std::{fs, process::Command};
@@ -46,7 +48,7 @@ fn recursive(x:f64,y:f64)->List<f64> {return tail([0f64,0f64,0f64],x,y);}
     let mut bits = vec![0u64, 1 << 63, 1, 0x8000000000000001, 0x000fffffffffffff,
         0x0010000000000000, 0x3ff0000000000001, 0x4340000000000000,
         0x7fefffffffffffff, 0xffefffffffffffff, 0x7ff0000000000000,
-        0xfff0000000000000, 0x7ff0000000001234, 0xfff8000000005678];
+        0xfff0000000000000, 0x7ff8000000000000, 0x7ff8000000000000];
     let mut seed = 0x9e3779b97f4a7c15u64;
     for _ in 0..256 { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; bits.push(seed); }
     let mut cases = vec![];
@@ -64,7 +66,7 @@ fn recursive(x:f64,y:f64)->List<f64> {return tail([0f64,0f64,0f64],x,y);}
                 .map(|(v, (_, t))| eval::Value::from_program_json(v, t, p).unwrap()).collect();
             let eval::Value::List(expected) = eval::call(p, name, values, &mut 1_000_000).unwrap() else { panic!() };
             let expected = expected.iter().map(|v| {
-                let eval::Value::F64(bits) = v else { panic!() }; bits.to_string()
+                let eval::Value::F64(bits) = v else { panic!() }; nan::bits64(*bits).to_string()
             }).collect::<Vec<_>>();
             cases.push(json!({"name":name,"args":args,"expected":expected}));
         }

@@ -13,7 +13,6 @@ pub(super) struct LocalValues {
     literals: BTreeMap<String, String>,
     // A representation fact only. A Number can still be -0, infinity or NaN.
     // LocalValues follows the current invocation and optional-emission rollback.
-    double_numbers: BTreeSet<String>,
     records: BTreeMap<String, super::Fields>,
     // Only evaluated scalar literals and their lexical bindings from
     // private argument expansion. Every entry is charged to worker work.
@@ -101,10 +100,6 @@ impl LocalValues {
         }
     }
     pub fn bound(&mut self, value: &str, name: &str) {
-        // bind() creates a fresh const here, never a loop/merge/call slot.
-        if self.double_numbers.len() < 2048 && self.double_numbers.contains(value) {
-            self.double_numbers.insert(name.to_owned());
-        }
         if self.enabled && self.candidates.contains(value) {
             self.memo.insert(value.to_owned(), name.to_owned());
         }
@@ -115,13 +110,6 @@ impl LocalValues {
         }
         if let Some(record) = self.records.get(value).cloned() {
             self.record(name, record);
-        }
-    }
-    pub fn double_number(&self, value: &str) -> String {
-        if self.double_numbers.contains(value) {
-            value.to_owned()
-        } else {
-            format!("__dfNumber({value})")
         }
     }
     pub fn expression(&mut self, e: &Expr, value: &str, captured: bool, ty: Type) {
@@ -136,23 +124,6 @@ impl LocalValues {
             Expr::Double(bits) => f64::from_bits(*bits).is_finite(),
             _ => false,
         };
-        // These emit a numeric literal or an operation producing a JS Number.
-        // Keep raw-bit tags through copies and negation. In particular, exclude
-        // field reads, unknown calls and identity conversions which may emit a
-        // bare variable. Reusing a carrier never skips evaluating the operand.
-        if ty == Type::F64 && value.len() <= 256 && self.double_numbers.len() < 2048 {
-            let number = literal || match e {
-                Expr::Binary(op, _, _) => matches!(op.as_str(), "+" | "-" | "*"),
-                Expr::Call(n, _) if ink_core::primitives::primitive(n) => {
-                    ink_core::primitives::floating_operation(n)
-                        || matches!(n.as_str(), "f64_div" | "f64_from_f32" | "f64_from_u64" | "f64_from_int")
-                }
-                _ => false,
-            };
-            if number {
-                self.double_numbers.insert(value.to_owned());
-            }
-        }
         if literal && self.literals.len() < 16_384 {
             self.literals.insert(value.to_owned(), value.to_owned());
         }

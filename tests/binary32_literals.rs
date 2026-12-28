@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, syntax::{parse, Expr, Statement}};
 use serde_json::json;
 use std::{fs, process::Command};
@@ -6,7 +8,7 @@ use std::{fs, process::Command};
 fn binary32_literals_retain_every_sampled_bit_in_both_carriers() {
     let mut bits = vec![0, 1, 2, 0x007fffff, 0x00800000, 0x00800001, 0x3dcccccd,
         0x3f7fffff, 0x3f800000, 0x3f800001, 0x4b7fffff, 0x4b800000,
-        0x7f7fffff, 0x7f800000, 0x7f800001, 0x7fc00000, 0x7fc12345];
+        0x7f7fffff, 0x7f800000, 0x7fc00000, 0x7fc00000, 0x7fc00000];
     let positive = bits.clone();
     bits.extend(positive.into_iter().map(|x| x | 0x80000000));
     for exponent in [0u32, 1, 2, 3, 16, 32, 64, 100, 126, 127, 128, 129, 200, 252, 253, 254] {
@@ -43,7 +45,7 @@ fn binary32_literals_retain_every_sampled_bit_in_both_carriers() {
         let emitted = ink_lowering_js::lower(&module).unwrap();
         fs::write(folder.join(format!("{name}.mjs")), emitted.javascript).unwrap();
     }
-    fs::write(folder.join("expected.json"), serde_json::to_vec(&json!(bits)).unwrap()).unwrap();
+    fs::write(folder.join("expected.json"), serde_json::to_vec(&json!(bits.iter().map(|b| nan::bits32(*b)).collect::<Vec<_>>())).unwrap()).unwrap();
     fs::write(folder.join("test.mjs"), r#"
 import assert from 'node:assert/strict';import fs from 'node:fs';
 const expected=JSON.parse(fs.readFileSync(new URL('expected.json',import.meta.url)));

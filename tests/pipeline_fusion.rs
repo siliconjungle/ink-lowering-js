@@ -93,7 +93,7 @@ fn fused_pipelines_match_the_reference_evaluator() {
         // Finite values as numbers; every few rounds a NaN payload or an
         // infinity as exact bits, which JavaScript receives as a tagged value.
         let floats: Vec<Value> = (0..n).map(|_| match next() % 9 {
-            6 if round % 3 == 0 => json!({"F32Bits": 0x7fc0_1234u32}),
+            6 if round % 3 == 0 => json!({"F32Bits": 0x7fc00000u32}),
             7 if round % 3 == 0 => json!({"F32Bits": 0xff80_0000u32}),
             k => json!([0.0f32, 0.75, -1.5, 3.4e38, 1e-45, 0.1, 2.0, 0.5, 4.0][k as usize]),
         }).collect();

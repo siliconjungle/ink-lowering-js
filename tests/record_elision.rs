@@ -70,12 +70,12 @@ fn eq(a:Packet,b:Packet)->Bool{return a==b;}
 import assert from 'node:assert/strict';import * as ink from './private.mjs';import * as plain from './ordinary.mjs';
 const tree=plain.call('branch',[plain.call('branch',[plain.call('leaf',[7])])]);
 const child={words:[1,2,3],flag:true},wrapped={value:child};
-const packet={pair:{first:{value:wrapped},second:wrapped},float:{value:{F32Bits:0x7fc12345}},exact:{value:{Int:'-12345678901234567890'}},proto:{['__proto__']:'own'},tree};
+const packet={pair:{first:{value:wrapped},second:wrapped},float:{value:{F32Bits:0x7fc00000}},exact:{value:{Int:'-12345678901234567890'}},proto:{['__proto__']:'own'},tree};
 const p=plain.valueCodecs.identity.arguments.capture({packet}).packet;
 const identity=ink.call('identity',[packet]);assert.deepEqual(identity,plain.call('identity',[packet]));assert.equal(Object.hasOwn(identity.proto,'__proto__'),true);assert.equal(Object.getPrototypeOf(identity.proto),Object.prototype);
 assert.equal(ink.call('read',[packet.pair.first]),1);assert.equal(ink.call('ignored',[packet.pair.first]),42);
 for(const t of [tree,plain.call('leaf',[0]),plain.call('branch',[tree])]){assert.deepEqual(ink.call('identity_tree',[t]),t);assert.deepEqual(ink.call('branch',[t]),plain.call('branch',[t]));}
-for(const bits of [0x80000000,0x7fc12345,0xffc12345,0x7f800000,0x3f800000]){
+for(const bits of [0x80000000,0x7fc00000,0x7fc00000,0x7f800000,0x3f800000]){
  const values=[{value:{F32Bits:bits}}],a=ink.call('floats',[values]),b=plain.call('floats',[values]);assert.deepEqual(a,b);
  const destination=new Array(3);assert.equal(ink.callInto('floats',[values],destination),1);assert.deepEqual(destination[0],b[0]);assert.equal(1 in destination,false);
 }
@@ -189,8 +189,8 @@ fn private_records_work_in_native_float_pure_modules() {
     )
     .unwrap();
     fs::write(dir.join("test.mjs"),r#"import assert from 'node:assert/strict';import * as ink from './private.mjs';import * as plain from './ordinary.mjs';
- for(const bits of [0,0x80000000,0x7f800000,0xff800000,0x7fc12345,0xffc12345,0x3fc00000]){const value={value:{F32Bits:bits}},codec=ink.compiledValues.copy.params[0],h=codec.capture(value),reply=ink.callCompiled('copy',[h]);assert.deepEqual(ink.compiledValues.copy.result.materialize(reply),plain.callOwned('copy',[value]));for(const compact of [false,true]){const bytes=compact?codec.encodeCompact(reply):codec.encode(reply),decoded=compact?codec.decodeCompact(bytes):codec.decode(bytes);assert.deepEqual(codec.materialize(decoded),codec.materialize(reply));}}
- for(const bits of [0,0x80000000,0x7f800000,0xff800000,0x7fc12345,0xffc12345,0x3fc00000]){const value={value:{F32Bits:bits}};for(const name of ['copy','add']){assert.deepEqual(ink.call(name,[value]),plain.call(name,[value]));assert.deepEqual(ink.callOwned(name,[value]),plain.callOwned(name,[value]));}const destination=new Array(2);assert.equal(ink.callInto('many',[[value]],destination),1);assert.deepEqual(destination[0],plain.call('copy',[value]));for(const compact of [false,true]){const request=(compact?ink.valueCodecs.copy.arguments.compact():ink.valueCodecs.copy.arguments).encode({x:value});assert.deepEqual((compact?ink.callCompact:ink.callBinary)('copy',request),(compact?plain.callCompact:plain.callBinary)('copy',request));}}
+ for(const bits of [0,0x80000000,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x3fc00000]){const value={value:{F32Bits:bits}},codec=ink.compiledValues.copy.params[0],h=codec.capture(value),reply=ink.callCompiled('copy',[h]);assert.deepEqual(ink.compiledValues.copy.result.materialize(reply),plain.callOwned('copy',[value]));for(const compact of [false,true]){const bytes=compact?codec.encodeCompact(reply):codec.encode(reply),decoded=compact?codec.decodeCompact(bytes):codec.decode(bytes);assert.deepEqual(codec.materialize(decoded),codec.materialize(reply));}}
+ for(const bits of [0,0x80000000,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x3fc00000]){const value={value:{F32Bits:bits}};for(const name of ['copy','add']){assert.deepEqual(ink.call(name,[value]),plain.call(name,[value]));assert.deepEqual(ink.callOwned(name,[value]),plain.callOwned(name,[value]));}const destination=new Array(2);assert.equal(ink.callInto('many',[[value]],destination),1);assert.deepEqual(destination[0],plain.call('copy',[value]));for(const compact of [false,true]){const request=(compact?ink.valueCodecs.copy.arguments.compact():ink.valueCodecs.copy.arguments).encode({x:value});assert.deepEqual((compact?ink.callCompact:ink.callBinary)('copy',request),(compact?plain.callCompact:plain.callBinary)('copy',request));}}
  "#).unwrap();
     let result = Command::new("node")
         .arg(dir.join("test.mjs"))

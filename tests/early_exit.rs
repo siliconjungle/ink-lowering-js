@@ -174,15 +174,15 @@ fn float_order(xs:List<f32>,ys:List<f32>,z:f32,k:f32)->f32{return foldr(xs,z,fn(
     }
     for bits in [
         vec![],
-        vec![0x7fc12345u32, 0x80000000, 0],
-        vec![0x80000000, 0x7fc54321, 0],
-        vec![0x3f800000, 0x7fc12345, 0x80000000],
+        vec![0x7fc00000u32, 0x80000000, 0],
+        vec![0x80000000, 0x7fc00000, 0],
+        vec![0x3f800000, 0x7fc00000, 0x80000000],
         vec![0x7f800000, 0xff800000, 0],
     ] {
         let xs: Vec<_> = bits.into_iter().map(|b| json!({"F32Bits":b})).collect();
         add(
             "float_bits".into(),
-            json!([xs,[],{"F32Bits":0x7fc55555u32},0.0]),
+            json!([xs,[],{"F32Bits":0x7fc00000u32},0.0]),
         );
     }
     add(

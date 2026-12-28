@@ -70,7 +70,7 @@ fn rows(p: &Program) -> Vec<(String, Vec<eval::Value>, eval::Value)> {
     ] {
         let raw = if t == Type::F32 {
             vec![
-                0x4b800000, 0x3f800000, 0xcb800000, 0x80000000, 0x7fc12345, 1,
+                0x4b800000, 0x3f800000, 0xcb800000, 0x80000000, 0x7fc00000, 1,
             ]
         } else {
             vec![0, u64::MAX, 1, 0x80000000, 0x100000000, 7]

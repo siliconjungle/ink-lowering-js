@@ -50,16 +50,18 @@ distribution's [contract and evidence](https://github.com/siliconjungle/ink-lang
 - `u64` uses `BigInt` and wraps at 64 bits after each arithmetic operation.
   Native callers supply BigInt, including inside arrays/records. Results are
   BigInt. JSON consumers explicitly encode/decode them as decimal strings.
-- Pure modules keep `f32` in native Numbers with exact tagged exceptional values.
+- Pure modules keep every `f32` and `f64` in a plain Number, NaN and infinities
+  included, and arithmetic on them has no carrier test. A NaN has no payload or
+  sign: it reads back as the canonical quiet NaN `0x7fc00000` or
+  `0x7ff8000000000000`. Check for NaN in the program where it matters.
   Eligible stateful modules also use native pure helpers, with typed bridges to
   their unchanged binary32 state/action, event and snapshot carriers. Owned or
   recursive float bridge shapes retain the existing bit execution lane.
   Stateful pure entries capture normalized inputs eagerly; pure-only modules
   retain borrowed lazy reads. Every arithmetic operation
-  rounds separately to binary32; negation preserves the exact sign and payload. Input/output uses
-  Numbers or explicit `{F32Bits: bits}` for exceptional values. Zero signs,
-  subnormals and passed-through exceptional payloads survive. Arithmetic NaNs
-  use the canonical quiet payload `0x7fc00000`; F32 programs bind executable-core V7.
+  rounds separately to binary32. Input/output uses Numbers or explicit
+  `{F32Bits: bits}` for infinities and NaN. Zero signs and subnormals survive.
+  F32 programs bind executable-core V7.
 - Bool, vectors, records and nested lists retain their checked types. Callers
   supply the declared types; collection operations do not mutate inputs. Typed
   word arrays are accepted as list inputs, and map/filter/scan produce ordinary
@@ -67,8 +69,8 @@ distribution's [contract and evidence](https://github.com/siliconjungle/ink-lang
 - Local scalar record literals can stay in scalar locals; whole-record uses and
   worker captures reconstruct their ordinary record values. Immutable generated
   F32 locals track whether they already hold rounded native Numbers or still need
-  the tagged-carrier conversion. Raw exceptional payloads and each arithmetic
-  rounding step remain unchanged. This storage/carrier bookkeeping does not prove
+  rounding from a borrowed host value. Each arithmetic rounding step remains
+  unchanged. This storage/carrier bookkeeping does not prove
   compiler correctness or authorize an algebraic rewrite.
 - Calls, lexical bindings, map/filter, indexed map, truncating zip, ordered sum,
   right fold, scan, numeric sort, bounded repeat and lazy branches/fallbacks are
@@ -78,18 +80,16 @@ distribution's [contract and evidence](https://github.com/siliconjungle/ink-lang
   sum rounds each element where it reads it, like every other borrowed read: the
   list may be a record field or a helper argument that no boundary has rounded.
 - Native F32 `buffer_fill` can use private `Float32Array` storage for Number
-  carriers. Exact NaN tags use ordinary slots; tagged writes promote only the
-  affected owner range. Growth detaches to growable slots and freezing returns
+  carriers. Growth detaches to growable slots and freezing returns
   ordinary Lists. Literal Buffer map/indexed-map/scan traverse their checked
-  logical range directly, refreshing cached storage after a promotion. Arithmetic
-  order, payloads, signed zero and source ownership remain unchanged.
+  logical range directly, refreshing cached storage after growth. Arithmetic
+  order, signed zero and source ownership remain unchanged.
 - Small nonrecursive native-F32/F64-result helpers with scalar or scalar-list parameters
   can expand under the existing four-level/body/source bounds. Arguments still
   execute once in order and callee List parameters remain shared. No rounding
   points, branch demand or ownership rules change.
 - Sealed compiled captures of native F32 lists/vectors may use private
-  `Float32Array` storage after completing ordinary ordered validation/capture.
-  Exact NaN payload tags retain ordinary arrays. Public materialization stays
+  `Float32Array` storage after completing ordinary ordered validation/capture. Public materialization stays
   detached; fresh slices remain growable logical Lists. This adds preparation
   allocation and establishes no finite/range or profitable-selection fact.
 
@@ -106,7 +106,7 @@ Callers provide the arity, shapes and numeric ranges declared in `metadata`:
 u32/i32 are integer Numbers in range, u64 is BigInt, Bool is boolean, and
 collections/records contain their declared values. Pure f32 operations round
 scalar reads and arithmetic separately with `Math.fround`;
-explicit `{F32Bits: bits}` supports exceptional values and payloads. These
+explicit `{F32Bits: bits}` supports infinities and NaN. These
 representation conversions are specialised once at module initialisation.
 Field-only pure record consumers borrow stable input containers and avoid recursive
 float packing. Whole-value escape/equality retains eager, invocation-local
@@ -241,7 +241,7 @@ negative tests reject type errors and unsupported capabilities.
 
 `lower_selected(&CheckedSelection)` retains the original checked snapshot namespace for state instances while the emitted code/manifest identify the selected module. Bare-module emission keeps that module’s own namespace; no arbitrary snapshot identity override is accepted.
 
-Existing i32/f32 and fixed numerical vectors also cross state/action/keep/event boundaries. Scalar float comparisons use IEEE semantics; aggregate action equality compares stored float bits. Numerical checkpoints preserve payloads and signed zero. Arithmetic NaN payloads remain engine dependent.
+Existing i32/f32 and fixed numerical vectors also cross state/action/keep/event boundaries. Scalar float comparisons use IEEE semantics; aggregate action equality compares stored float bits. Numerical checkpoints preserve signed zero, and the bits of a NaN that state only copies.
 
 All targets consume [ink-abi](https://github.com/siliconjungle/ink-abi) for shared
 type/layout contracts. Early termination, owned-buffer transforms and helper
@@ -338,8 +338,7 @@ avoiding a carrier allocation followed immediately by unpacking.
 
 Pure F32 emission also tracks already normalized internal carriers separately
 from guaranteed Numbers. Used scalar parameters normalize at entry; aliases and
-scalar loop slots with normalized stores avoid repeated normalization. Exact NaN
-tags, arithmetic rounding and mutable snapshots remain intact. Borrowed record/
+scalar loop slots with normalized stores avoid repeated normalization. Arithmetic rounding and mutable snapshots remain intact. Borrowed record/
 list fields retain every typed read and getter/error position. The stateful bit
 lane is unchanged. See `tests/f32_carriers.rs` and the distribution's
 `docs/normalized-f32-carriers.md`; these facts grant no arithmetic rewrite.
@@ -351,7 +350,7 @@ expression work still spend the ordinary work budget. Each function can use
 up to 200,000 units. The helper graph shares a budget of 8,192,000 units in
 both modules and linked applications. A module's destination pass has its
 own graph budget and the same per-function cap. The literal text cache
-still holds at most 200,000 entries. Literal checking, NaN payload reinterpretation, signed zero,
+still holds at most 200,000 entries. Literal checking, signed zero,
 ownership and detached public results retain their existing meanings. See
 `tests/literal_text.rs`; this grants no numerical rewrite or profitability fact.
 

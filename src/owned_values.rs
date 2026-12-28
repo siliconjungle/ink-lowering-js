@@ -48,7 +48,7 @@ impl<'a> OwnedValues<'a> {
             "u32" => (8, "return value>>>0;".into()),
             "i32" => (8, "return value|0;".into()),
             "u64" => (12, "return BigInt(value);".into()),
-            "f32" => (8, if self.public_numbers {if self.native_f32 {"return __nfOutput(value);".into()}else{"const number=__float(value);return Number.isFinite(number)?number:{F32Bits:value};".into()}}else if !self.native_f32 {"return {F32Bits:value===0?0:value};".into()} else {"const bits=typeof value==='number'?__bits(value):value.F32Bits;return {F32Bits:bits===0?0:bits};".into()}),
+            "f32" => (8, if self.public_numbers {if self.native_f32 {"return __nfOutput(value);".into()}else{"const number=__float(value);return Number.isFinite(number)?number:{F32Bits:__bits(number)};".into()}}else if !self.native_f32 {"return {F32Bits:value===0?0:__bits(__float(value))};".into()} else {"const bits=__bits(__nfValue(value));return {F32Bits:bits===0?0:bits};".into()}),
             "f64" => (12,if self.public_numbers {"return __dfOutput(value);".into()}else{"return {F64Bits:__dfBits(value).toString()};".into()}),
             "int" => (4, "const text=typeof value==='bigint'?value.toString():value.Int;budget.text(text);return {Int:text};".into()),
             "string" | "id" | "enum" => (4, "budget.text(value);return value;".into()),

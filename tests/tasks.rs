@@ -37,7 +37,7 @@ import {readFile} from 'node:fs/promises';
 import {createState,tasks} from './program.mjs';
 const accepts=JSON.parse(await readFile(new URL('./accepts.json',import.meta.url)));
 let original, originalValue, reads, checked;
-function reply(value=1){reads=0;originalValue=value;const nested=new Uint32Array(new SharedArrayBuffer(4));nested[0]=1;return {get value(){reads++;return originalValue;},nested,zero:-0,wide:18446744073709551615n,bits:{F32Bits:0x7fc12345}};}
+function reply(value=1){reads=0;originalValue=value;const nested=new Uint32Array(new SharedArrayBuffer(4));nested[0]=1;return {get value(){reads++;return originalValue;},nested,zero:-0,wide:18446744073709551615n,bits:{F32Bits:0x7fc00000}};}
 async function run({value=1,replay,bad=false}={}){
  const state=await createState();original=reply(value);checked=0;
  const call=(name,args)=>{
@@ -57,9 +57,9 @@ const live=await run();
 assert.equal(reads,1);assert.equal(checked,1);
 assert.equal(live.result.value,1);assert.deepEqual(live.result.nested,[1]);
 assert(Object.is(live.result.zero,-0));assert.equal(BigInt(live.result.wide),18446744073709551615n);
-assert.equal(live.result.bits.F32Bits,0x7fc12345);
+assert.equal(live.result.bits.F32Bits,0x7fc00000);
 assert.equal(live.trace.effects[0].reply.nested[0],1);
-assert.equal(live.trace.effects[0].reply.bits.F32Bits,0x7fc12345);
+assert.equal(live.trace.effects[0].reply.bits.F32Bits,0x7fc00000);
 assert.equal(live.trace.effects[1].args[0].value,1);
 assert.deepEqual(live.trace.effects[1].args[0].nested,[1]);
 const trace=structuredClone(live.trace),replayed=await run({replay:trace});

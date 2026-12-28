@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, eval, syntax::parse};
 use serde_json::json;
 use std::{fs, process::Command};
@@ -43,8 +45,8 @@ fn local_record_helpers_preserve_aliases_composites_owned_fallback_and_all_bits(
             0xffefffffffffffff,
             0x7ff0000000000000,
             0xfff0000000000000,
-            0x7ff0000000001234,
-            0xfff8000000005678,
+            0x7ff8000000000000,
+            0x7ff8000000000000,
         ];
         for (i, &x) in bits.iter().enumerate() {
             for n in [0, 1, 3, 9, 10] {
@@ -82,7 +84,7 @@ fn local_record_helpers_preserve_aliases_composites_owned_fallback_and_all_bits(
             ink_lowering_js::lower(&module).unwrap().javascript,
         )
         .unwrap();
-        fs::write(root.join("cases.json"), serde_json::to_vec(&cases).unwrap()).unwrap();
+        fs::write(root.join("cases.json"), serde_json::to_vec(&nan::canonical(serde_json::json!(cases))).unwrap()).unwrap();
         fs::write(
             root.join("test.mjs"),
             r#"

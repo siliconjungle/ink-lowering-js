@@ -131,12 +131,12 @@ implementation checked_body for checked{return xs;}
                 1 << 63,
                 0x3ff0000000000001,
                 0x7ff0000000000000,
-                0x7ff0000000000001,
-                0xfff8000000005678,
+                0x7ff8000000000000,
+                0x7ff8000000000000,
             ]
         } else {
             vec![
-                0, 1, 0x80000000, 0x3f800001, 0x7f800000, 0x7f800001, 0xffc12345,
+                0, 1, 0x80000000, 0x3f800001, 0x7f800000, 0x7fc00000, 0x7fc00000,
             ]
         };
         let scalar = |v: u64| {
@@ -261,7 +261,7 @@ fn copier_namespaces_do_not_rename_source_fields_or_type_names() {
         .unwrap();
         fs::write(dir.join("check.mjs"),r#"
 import assert from 'node:assert/strict';import * as m from './program.mjs';
-const wide=process.argv[2]==='wide',zero=wide?{F64Bits:'9223372036854775808'}:{F32Bits:0x80000000},nan=wide?{F64Bits:'9221120237041095220'}:{F32Bits:0x7f812345};
+const wide=process.argv[2]==='wide',zero=wide?{F64Bits:'9223372036854775808'}:{F32Bits:0x80000000},nan=wide?{F64Bits:'9221120237041090560'}:{F32Bits:0x7fc00000};
 const input=[{first__ownedValue:zero,second__ownedValue0:[nan]}],expected=[{first__ownedValue:-0,second__ownedValue0:[nan]}],c=m.compiledValues.copy,h=c.params[0].capture(input);
 assert.deepEqual(c.result.materialize(m.callCompiled('copy',[h])),input);
 assert.deepEqual(m.callOwned('copy',[input]),input);

@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule,eval,stateful::Runtime,syntax::parse};
 use serde_json::{json,Value};
 use std::{fs,process::Command};
@@ -10,7 +12,7 @@ fn owned_record_locals_preserve_moves_loans_shared_lists_and_transactions(){
     let directory=std::env::temp_dir().join(format!("ink-owned-records-{}",std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let bits=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0xbf800002,
-        0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7f800001,0x7fc12345,0xffc12345,0x4b800000];
+        0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x7fc00000,0x4b800000];
     for carrier in ["native","bits"]{
         let program_source=if carrier=="bits"{format!("{source}\ntrainable state Rows:Table<u32,List<f32>>=Table.empty();event computed:Out;
 learn change seed(xs:List<f32>)->Unit writes(Rows){{Rows.put(0,xs);return ();}}
@@ -44,7 +46,7 @@ learn change fit(xs:List<f32>,w:f32,n:u32,fail:Bool)->Result<Out,String> reads(R
                     let before=runtime.checkpoint_portable().unwrap();let result=runtime.invoke_json(name,&args).unwrap().json();
                     let snapshot=runtime.checkpoint_portable().unwrap();
                     if name=="fit"&&args[3]==true{assert_eq!(before,snapshot);}
-                    history.push(json!({"call":name,"args":args,"expected":result,"snapshot":snapshot}));
+                    history.push(json!({"call":name,"args":args,"expected":nan::canonical(result),"snapshot":snapshot}));
                 }
                 let snapshot=runtime.checkpoint_portable().unwrap();history.push(json!({"restore":snapshot}));
                 runtime=Runtime::restore_portable_checked(&module,&snapshot).unwrap();
@@ -62,7 +64,7 @@ learn change fit(xs:List<f32>,w:f32,n:u32,fail:Bool)->Result<Out,String> reads(R
             instrumented.insert_str(body,&format!("globalThis.{probe}=(globalThis.{probe}??0)+1;\n"));
         }
         fs::write(directory.join("instrumented.mjs"),instrumented).unwrap();
-        fs::write(directory.join("cases.json"),serde_json::to_vec(&cases).unwrap()).unwrap();
+        fs::write(directory.join("cases.json"),serde_json::to_vec(&nan::canonical(serde_json::json!(cases))).unwrap()).unwrap();
         fs::write(directory.join("history.json"),serde_json::to_vec(&history).unwrap()).unwrap();
         fs::write(directory.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import fs from 'node:fs';import * as m from './program.mjs';

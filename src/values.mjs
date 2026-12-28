@@ -81,32 +81,27 @@ const __floatsKeep = (value,f,context) => {
 const __view = new DataView(new ArrayBuffer(4));
 const __float = bits => { __view.setUint32(0, bits, true); return __view.getFloat32(0, true); };
 const __bits = number => { if(Number.isNaN(number))return 0x7fc00000; __view.setFloat32(0, number, true); return __view.getUint32(0, true); };
-// Binary64 uses native Numbers for finite arithmetic and immutable private
-// tags only where a NaN's exact payload must survive non-arithmetic operations.
+// A binary64 value is a plain Number everywhere inside the module. A NaN is the
+// host's NaN: its payload is not carried, and it reads back as 0x7ff8000000000000.
+// Only the public boundary spells a nonfinite value as {F64Bits}.
 const __doubleView=new DataView(new ArrayBuffer(8));
 const __double=bits=>{__doubleView.setBigUint64(0,bits,true);return __doubleView.getFloat64(0,true);};
 const __doubleBits=number=>{if(Number.isNaN(number))return 0x7ff8000000000000n;__doubleView.setFloat64(0,number,true);return __doubleView.getBigUint64(0,true);};
-const __dfNumber=value=>typeof value==='number'?value:__double(BigInt(value.F64Bits));
-const __dfBits=value=>typeof value==='number'?__doubleBits(value):BigInt(value.F64Bits);
-const __dfFromBits=bits=>(bits&0x7fffffffffffffffn)>0x7ff0000000000000n?Object.freeze({F64Bits:bits.toString()}):__double(bits);
-const __dfInput=value=>typeof value==='number'?value:__dfFromBits(BigInt(value.F64Bits));
-const __dfNeg=value=>typeof value==='number'&&!Number.isNaN(value)?-value:__dfFromBits(__dfBits(value)^0x8000000000000000n);
-const __dfOutput=value=>{const n=__dfNumber(value);return Number.isFinite(n)?n:{F64Bits:__dfBits(value).toString()};};
+const __dfBits=__doubleBits;
+const __dfFromBits=__double;
+const __dfInput=value=>typeof value==='number'?value:__double(BigInt(value.F64Bits));
+const __dfOutput=value=>Number.isFinite(value)?value:{F64Bits:__doubleBits(value).toString()};
 const __dfCapture=value=>{
  if(typeof value==='number'&&Number.isFinite(value))return value;
  if(!value||typeof value!=='object'||Object.keys(value).length!==1||!Object.hasOwn(value,'F64Bits'))throw Error('invalid f64');const text=value.F64Bits;
  if(typeof text!=='string'||text.length>20||!/^(0|[1-9][0-9]*)$/.test(text))throw Error('invalid f64');
  const bits=BigInt(text);if(bits>18446744073709551615n)throw Error('invalid F64Bits');return __dfFromBits(bits);
 };
-// Native binary32 lane for pure modules. Explicit NaN payloads remain tagged;
-// arithmetic canonicalizes NaNs just as __bits does in the exact-bit lane.
-// Host tags are captured once at a typed read. Only private immutable tags
-// may pass through normalization without consulting a host property again.
-const __nfTagged = new WeakSet();
-const __nfValue = value => typeof value === 'number' ? Math.fround(value) : __nfTagged.has(value) ? value : __nfFromBits(value.F32Bits);
-// Number operands have already been normalised at their typed read or producer.
-const __nfNumber = value => typeof value === 'number' ? value : __float(value.F32Bits);
-const __nfBits = value => typeof value === 'number' ? __bits(value) : value.F32Bits;
+// Native binary32 lane. Values are plain rounded Numbers and a NaN is the host's
+// NaN, without a payload. __nfValue is the typed read of a borrowed host value:
+// it rounds a Number and decodes a public {F32Bits}. Nothing after it checks.
+const __nfValue = value => typeof value === 'number' ? Math.fround(value) : __float(value.F32Bits);
+const __nfBits = __bits;
 // An F32 list every element of which is a number: loops over it may read
 // Math.fround(x) and use the values directly. One scan; typed arrays pass.
 const __nfPlain = xs => {
@@ -114,12 +109,8 @@ const __nfPlain = xs => {
   for(let i=0;i<xs.length;i++)if(typeof xs[i]!=='number')return false;
   return true;
 };
-const __nfFromBits = bits => {
-  if((bits & 0x7fffffff)<=0x7f800000)return __float(bits);
-  const value=Object.freeze({F32Bits:bits});__nfTagged.add(value);return value;
-};
-const __nfNeg = value => typeof value === 'number' && !Number.isNaN(value) ? -value : __nfFromBits((__nfBits(value) ^ 0x80000000) >>> 0);
-const __nfOutput = value => {const n=typeof value==='number'?Math.fround(value):__float(value.F32Bits);return Number.isFinite(n)?n:{F32Bits:__nfBits(value)};};
+const __nfFromBits = __float;
+const __nfOutput = value => {const n=__nfValue(value);return Number.isFinite(n)?n:{F32Bits:__bits(n)};};
 const __identity = value => value;
 // Intern declared conversion schemas once. An invocation owns one WeakMap per
 // schema instead of allocating a Map for every converted record/list node.
@@ -190,7 +181,7 @@ function __representationRaw(type, output, capture, keep) {
     case 'f32': if(typeof __nativeF32!=='undefined'&&__nativeF32)return output?__nfOutput:capture?__nfValue:__identity;
       return output ? value => {
       const number = __float(value);
-      return Number.isFinite(number) ? number : {F32Bits:value};
+      return Number.isFinite(number) ? number : {F32Bits:__bits(number)};
     } : value => typeof value === 'number' ? __bits(value) : value.F32Bits;
     case 'list': case 'vector': {
       const element = __representation(type.element, output,capture,keep);
@@ -381,7 +372,7 @@ function __ownedResult(copy,nested,type){
 function __stateResult(type){
  switch(type.kind){
   // State storage is always exact bits, independently of pure helper carriers.
-  case 'f32':return value=>{const number=__float(value);return Number.isFinite(number)?number:{F32Bits:value};};
+  case 'f32':return value=>{const number=__float(value);return Number.isFinite(number)?number:{F32Bits:__bits(number)};};
   case 'ref':{let resolved;const copy=(value,context)=>(resolved??=__stateResult(__namedTypes[type.name]))(value,context);copy.container=true;return copy;}
   case 'record':{if((typeof __recordElisions!=='undefined'&&__recordElisions.has(type.name))){const f=type.fields[0],copy=__stateResult(f.type);return __ownedResult((value,context)=>({[f.name]:copy(value,context)}),copy.container,type);}const fields=type.fields.map(f=>[f.name,__stateResult(f.type)]);
    // A loop builds the same own data properties as Object.fromEntries without

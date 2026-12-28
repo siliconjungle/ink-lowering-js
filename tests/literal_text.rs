@@ -11,7 +11,7 @@ fn contexts()->List<u32>{
 fn raw32()->List<u32>{return [f32_bits(0.0),f32_bits(0.0),f32_bits(0.0),f32_bits(0.0)];}
 fn raw64()->List<u64>{return [f64_bits(0.0f64),f64_bits(0.0f64),f64_bits(0.0f64),f64_bits(0.0f64)];}
 fn copies()->List<f32>{return [7.0,-0.0,7.0];}
-fn reinterpreted()->List<u64>{return [word_widen_u32_to_u64(f32_bits(f32_from_bits(2141266757))),word_widen_u32_to_u64(f32_bits(f32_from_bits(4290777652))),f64_bits(f64_from_bits(9218868437227405313)),f64_bits(f64_from_bits(18444492273895871045))];}
+fn reinterpreted()->List<u64>{return [word_widen_u32_to_u64(f32_bits(f32_from_bits(2143289344))),word_widen_u32_to_u64(f32_bits(f32_from_bits(2143289344))),f64_bits(f64_from_bits(9221120237041090560)),f64_bits(f64_from_bits(9221120237041090560))];}
 fn count_words()->List<u32>{let output:Buffer<u32>=buffer_fill(7,7);return repeat(7,output,fn(i,out)=>out.set(i,7)).freeze();}
 "#;
     let mut program=syntax::parse(source).unwrap();
@@ -36,12 +36,12 @@ const a=f.copies();assert.equal(a[0],7);assert.ok(Object.is(a[1],-0));a[0]=99;as
     assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
     // A literal cache grants no admission to non-finite core literals. Their
     // exact bit payloads enter only through the explicit reinterpretation above.
-    for word in [2139095040,2141266757,4290777652]{
+    for word in [2139095040,2143289344,2143289344]{
         let mut p=syntax::parse("module invalid_literal;fn value()->f32{return 0.0;}").unwrap();
         p.functions[0].body=Expr::Float(word);
         assert!(CheckedModule::from_source(p).err().unwrap().contains("non-finite float literal"));
     }
-    for word in [9218868437227405312,9218868437227405313,18444492273895871045]{
+    for word in [9218868437227405312,9221120237041090560,9221120237041090560]{
         let mut p=syntax::parse("module invalid_literal;fn value()->f64{return 0.0f64;}").unwrap();
         p.functions[0].body=Expr::Double(word);
         assert!(CheckedModule::from_source(p).err().unwrap().contains("non-finite"));

@@ -15,7 +15,7 @@ fn prepared_callbacks_preserve_dynamic_iterations_shadowing_laziness_and_stop_or
   for n in [0,1,5,12]{for maximum in [0,3,100]{cases.push(("repeated",json!([keys,n,maximum,7])));}
    cases.push(("growing",json!([keys,n])));
   }
-  cases.push(("floating",json!([keys,[0.0,-0.0,1.25,{"F32Bits":0x7fc12345u32},{"F32Bits":0x7f800000u32},{"F32Bits":1}]])));
+  cases.push(("floating",json!([keys,[0.0,-0.0,1.25,{"F32Bits":0x7fc00000u32},{"F32Bits":0x7f800000u32},{"F32Bits":1}]])));
  }
  cases.push(("repeat_stop",json!([[2],5])));
  let mut fixture=Vec::<Value>::new();

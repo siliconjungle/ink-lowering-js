@@ -204,7 +204,7 @@ impl StateEmitter<'_> {
                 let v = self.expr(value, env, Some(&t))?;
                 match t {
                     Type::F32 => format!("(({v})^0x80000000)>>>0"),
-                    Type::F64 => format!("__dfNeg({v})"),
+                    Type::F64 => format!("(-({v}))"),
                     Type::I32 => format!("(-({v}))|0"),
                     Type::U32 => format!("(-({v}))>>>0"),
                     Type::U64 => format!("__u64(-({v}))"),
@@ -300,8 +300,7 @@ impl StateEmitter<'_> {
                         "!=" => "!==",
                         _ => op,
                     };
-                    let number=if at==Type::F64{"__dfNumber"}else{"__float"};
-                    format!("({number}({a}) {op} {number}({b}))")
+                    if at==Type::F64 {format!("(({a}) {op} ({b}))")} else {format!("(__float({a}) {op} __float({b}))")}
                 } else if op == "==" || op == "!=" {
                     format!("{}({})", if op == "!=" { "!" } else { "" }, self.equality.expr(&at, &a, &b)?)
                 } else {

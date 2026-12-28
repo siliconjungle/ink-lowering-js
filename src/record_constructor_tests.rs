@@ -149,7 +149,7 @@ for(const api of [old,shared]){
 
 #[test]
 fn float_record_construction_keeps_exact_words_and_tag_getter_demand_in_all_carriers(){
- let words=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0xbf800001,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7f800001,0x7fc12345,0xffc12345];
+ let words=[0u32,0x80000000,1,0x80000001,0x007fffff,0x00800000,0x3f800001,0xbf800001,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7fc00000,0x7fc00000,0x7fc00000];
  for mode in ["borrowed","captured","bits"]{
   let mut source="module floats;record R{a:f32,b:f32,c:f32,d:f32,e:f32,f:f32,g:f32,h:f32,}fn update(x:R,y:R)->R{return R{a:x.a,b:x.b,c:y.c,d:x.d,e:x.e,f:x.f,g:x.g,h:x.h};}".to_string();
   if mode!="borrowed"{source.push_str("state Count:u32=0;");}

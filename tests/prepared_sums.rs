@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule,eval,physical,planning,sum_codec,syntax::parse};
 use serde_json::json;
 use std::{fs,process::Command};
@@ -21,11 +23,11 @@ fn sum_preparation_preserves_selected_arms_payloads_ownership_and_private_layout
   reference.push(("receiver_work",json!([[1,2,3],q])));
   for value in [json!({"None":null}),json!({"Some":q})] {reference.push(("with_default",json!([[1,2,3],value,q])));}
   reference.push(("checked",json!([[1,2,3],{"Some":q},true])));
-  for value in [json!({"None":null}),json!({"Some":[{"F64Bits":"9221120237041095220"},{"F64Bits":"9223372036854775808"},{"F64Bits":"1"}]})] {reference.push(("doubles",json!([value,q])));}
+  for value in [json!({"None":null}),json!({"Some":[{"F64Bits":"9221120237041090560"},{"F64Bits":"9223372036854775808"},{"F64Bits":"1"}]})] {reference.push(("doubles",json!([value,q])));}
  }
  for (x,offset) in [(json!({"None":null}),9),(json!({"Some":1}),0),(json!({"Some":7}),2),(json!({"Some":0}),1)] {reference.push(("mixed",json!([[1,2,3],x,offset])));}
- for weight in [1.0,-1.0,2.0,0.0] {for x in [json!({"None":null}),json!({"Some":[{"F32Bits":0x7fc12345u32},{"F32Bits":0x80000000u32},{"F32Bits":1},1.25]})] {reference.push(("weighted",json!([x,weight])));}}
- for weight in [1.0,-1.0,2.0,0.0] {for x in [json!({"Ok":{"F32Bits":0x7fc12345u32}}),json!({"Ok":1.25}),json!({"Err":{"Ok":{"F32Bits":0x80000000u32}}}),json!({"Err":{"Ok":{"F32Bits":0x7f800000u32}}}),json!({"Err":{"Err":"missing"}})] {reference.push(("float_result",json!([x,weight])));}}
+ for weight in [1.0,-1.0,2.0,0.0] {for x in [json!({"None":null}),json!({"Some":[{"F32Bits":0x7fc00000u32},{"F32Bits":0x80000000u32},{"F32Bits":1},1.25]})] {reference.push(("weighted",json!([x,weight])));}}
+ for weight in [1.0,-1.0,2.0,0.0] {for x in [json!({"Ok":{"F32Bits":0x7fc00000u32}}),json!({"Ok":1.25}),json!({"Err":{"Ok":{"F32Bits":0x80000000u32}}}),json!({"Err":{"Ok":{"F32Bits":0x7f800000u32}}}),json!({"Err":{"Err":"missing"}})] {reference.push(("float_result",json!([x,weight])));}}
  let root=std::env::temp_dir().join(format!("ink-prepared-sums-{}",std::process::id()));fs::create_dir_all(&root).unwrap();
  fs::write(root.join("test.mjs"),include_str!("fixtures/prepared_sums.mjs")).unwrap();
  for carrier in ["native","bits"] {
@@ -37,7 +39,7 @@ fn sum_preparation_preserves_selected_arms_payloads_ownership_and_private_layout
    let expected=eval::call_checked(&m,name,inputs,&mut 1_000_000).unwrap().json();
    json!({"name":name,"args":args,"expected":expected})
   }).collect::<Vec<_>>();
-  fs::write(root.join("cases.json"),serde_json::to_vec(&cases).unwrap()).unwrap();
+  fs::write(root.join("cases.json"),serde_json::to_vec(&nan::canonical(serde_json::json!(cases))).unwrap()).unwrap();
   fs::write(root.join("program.mjs"),ink_lowering_js::lower(&m).unwrap().javascript).unwrap();
   let layouts=sum_codec::source_types(&m).unwrap().iter().filter(|t|sum_codec::schema(&m,t).is_ok()).map(|t|checked_sums::layout(&m,t)).collect::<Vec<_>>();
   assert!(!layouts.is_empty());

@@ -24,7 +24,7 @@ assert.equal(output(a,context).value,1.5);
 number=2.25;assert.equal(first(host,new WeakMap()).value,0x40100000);assert.equal(gets,3);
 const list=__representation({kind:'list',element:record},false),next=list([host,host],new WeakMap());assert.strictEqual(next[0],next[1]);assert.equal(gets,4);
 // Exact non-finite payloads and negative zero survive the fixed boundary.
-for(const bits of [0x80000000,0x7fc12345,0x7f800000]){const value={score:0,value:{F32Bits:bits},['__proto__']:'x'},encoded=first(value,new WeakMap()),decoded=output(encoded);assert.equal(encoded.value,bits);if(bits===0x80000000)assert.ok(Object.is(decoded.value,-0));else assert.deepStrictEqual(decoded.value,{F32Bits:bits});}
+for(const bits of [0x80000000,0x7fc00000,0x7f800000]){const value={score:0,value:{F32Bits:bits},['__proto__']:'x'},encoded=first(value,new WeakMap()),decoded=output(encoded);assert.equal(encoded.value,bits);if(bits===0x80000000)assert.ok(Object.is(decoded.value,-0));else assert.deepStrictEqual(decoded.value,{F32Bits:bits});}
 assert.equal(host.__proto__,'field');assert.equal(host.score,7);
 "#;
     let path =

@@ -49,7 +49,7 @@ const throwing=detail();Object.defineProperty(throwing,'weight',{enumerable:true
 assert.throws(()=>m.functions.source_read(row(throwing)),/source read/);
 const view=new DataView(new ArrayBuffer(8));
 const rawBits=value=>{if(typeof value==='object')return value.F64Bits;view.setFloat64(0,value,true);return view.getBigUint64(0,true).toString();};
-for(const bits of ['0','9223372036854775808','9221120237041090626','9218868437227405313']){
+for(const bits of ['0','9223372036854775808','9221120237041090560','9221120237041090560']){
  const value={F64Bits:bits};const r=row({...detail(),weight:value});
  const expected=m.functions.weight(r);assert.equal(rawBits(expected),bits,'independent raw IEEE bits');assert.equal(rawBits(m.call('weight',[r])),bits);
  const escaped=m.functions.escaped(r);assert.deepEqual(escaped.weight,expected);assert.notEqual(escaped,r.detail);

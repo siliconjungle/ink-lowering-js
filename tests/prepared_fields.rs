@@ -1,3 +1,5 @@
+#[path = "fixtures/nan.rs"]
+mod nan;
 use ink_core::{core::CheckedModule, eval, syntax::parse};
 use serde_json::{json, Value};
 use std::{fs, process::Command};
@@ -9,7 +11,7 @@ fn mixed_record_preparation_keeps_changing_fields_guards_and_primals_live() {
     for name in ["mixed","direct","looped","swapped","strict","checked_record","projected","shadowed","doubles","checked"] {
         for q in [0,1,2,7,8] {
             let args=if name=="doubles" {
-                json!([[{"F64Bits":0x7ff8000000001234u64.to_string()},{"F64Bits":0x8000000000000000u64.to_string()},{"F64Bits":1u64.to_string()}],q])
+                json!([[{"F64Bits":0x7ff8000000000000u64.to_string()},{"F64Bits":0x8000000000000000u64.to_string()},{"F64Bits":1u64.to_string()}],q])
             } else if name=="checked" { json!([[1,2,3],q,true]) } else if name=="looped" { json!([[1,2,3],[q,q+1,7]]) } else { json!([[1,2,3],q]) };
             let f=module.program().functions.iter().find(|f|f.name==name).unwrap();
             let input=args.as_array().unwrap().iter().zip(&f.params).map(|(v,(_,t))|
@@ -21,7 +23,7 @@ fn mixed_record_preparation_keeps_changing_fields_guards_and_primals_live() {
     let code=ink_lowering_js::lower(&module).unwrap().javascript;
     let root=std::env::temp_dir().join(format!("ink-prepared-fields-{}",std::process::id()));
     fs::create_dir_all(&root).unwrap();fs::write(root.join("program.mjs"),code).unwrap();
-    fs::write(root.join("cases.json"),serde_json::to_vec(&cases).unwrap()).unwrap();
+    fs::write(root.join("cases.json"),serde_json::to_vec(&nan::canonical(serde_json::json!(cases))).unwrap()).unwrap();
     fs::write(root.join("test.mjs"),r#"
 import assert from 'node:assert/strict';import fs from 'node:fs';import * as m from './program.mjs';
 const cases=JSON.parse(fs.readFileSync(new URL('cases.json',import.meta.url))),c=m.compiledValues;

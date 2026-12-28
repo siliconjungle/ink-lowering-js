@@ -196,7 +196,7 @@ fn rows(p: &Program) -> Vec<(String, Vec<eval::Value>, eval::Value)> {
         }
     }
     for bits in [
-        0, 0x80000000, 1, 0x7fc12345, 0xffc54321, 0x7f800000, 0xff800000,
+        0, 0x80000000, 1, 0x7fc00000, 0x7fc00000, 0x7f800000, 0xff800000,
     ] {
         let fp = eval::Value::F32(bits);
         let values = [
