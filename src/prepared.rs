@@ -740,7 +740,8 @@ function __preparedStable(mask,path){const part=__preparedPart(mask,path);return
         let local_values = emitter.local_values.clone(); let outlines = emitter.outlines.clone();
         emitter.local_values = Default::default();
         let budget = emitter.budget;
-        emitter.split.clear(); emitter.lines.clear();
+        emitter.clear_local_facts();
+        emitter.lines.clear();
         match factory(emitter, f, index) {
             Ok((code, retained, delegated)) if source.len() + code.len() <= MODULE_SOURCE_LIMIT => {
                 source.push_str(&code); entries.push(format!("[{index},__prepareFn{index}]"));

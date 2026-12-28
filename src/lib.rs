@@ -708,6 +708,16 @@ impl Emitter<'_> {
     fn value_equal(&mut self, t: &Type, a: &str, b: &str) -> LangResult<String> {
         self.equality.expr(t, a, b)
     }
+    // These facts describe fresh locals in one emitted function. Nested
+    // callbacks and inlining inherit the current scope, but an independent
+    // entry cannot reference it. Names and module-wide helpers stay global.
+    fn clear_local_facts(&mut self) {
+        self.immutable_locals.clear();
+        self.split.clear();
+        self.f32_numbers.clear();
+        self.normalized_f32.clear();
+        self.bit_f32_numbers.clear();
+    }
     fn fresh(&mut self) -> String {
         let n = format!("v{}", self.next);
         self.next += 1;
@@ -732,7 +742,9 @@ impl Emitter<'_> {
         if self.native_f32 && *ty==Type::F32 {self.normalized_f32.insert(value.to_owned());}
     }
     fn normalize_parameters(&mut self, f:&Function, vars:&[String]) {
-        if !self.native_f32 {return;}
+        if !self.native_f32 || !f.params.iter().any(|(_, ty)| *ty == Type::F32) {
+            return;
+        }
         let used=ink_core::analysis::free_variables(&f.body);
         for ((name,ty),value) in f.params.iter().zip(vars) {
             if *ty==Type::F32 && used.contains(name) {
@@ -2722,6 +2734,7 @@ fn emit_indexed(
     let mut remaining = JS_GRAPH_WORK;
     for (i, f) in p.functions.iter().enumerate() {
         let allowance = body_allowance(remaining);
+        emitter.clear_local_facts();
         emitter.budget = allowance;
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
@@ -2850,6 +2863,7 @@ fn emit_indexed(
             continue;
         }
         let allowance = body_allowance(destination_work);
+        emitter.clear_local_facts();
         emitter.budget = allowance;
         let mut env = Env::new();
         let mut vars = Vec::new();

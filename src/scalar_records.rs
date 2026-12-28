@@ -406,6 +406,7 @@ pub(super) fn emit(e: &mut Emitter<'_>, javascript: &mut String) {
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        e.clear_local_facts();
         e.lines.clear();
         e.local_values = LocalValues::for_function(&f, e.p);
         for v in &vars {
