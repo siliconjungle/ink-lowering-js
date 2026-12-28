@@ -31,7 +31,7 @@ pub(super) fn collect(
     let mut pending = BTreeSet::new();
     match exports {
         // A standalone module promises the complete named_types manifest.
-        Exports::Module => pending.extend(p.records.keys().cloned()),
+        Exports::Module(_) => pending.extend(p.records.keys().cloned()),
         Exports::Application => {
             if let Some(state) = state {
                 references(state, &mut pending);

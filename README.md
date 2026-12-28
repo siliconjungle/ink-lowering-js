@@ -389,3 +389,13 @@ predicates and maps after the first match. The fallback runs only for a
 missing value. Literal rows that only supply indexed reads can use private
 storage. The public functions keep constructing ordinary arrays. These
 paths preserve getter order and use the full declared types at ABI boundaries.
+
+### Module loading
+
+Standalone callers can still parse the JSON literal after `export const metadata = `.
+For browser bundles, pass `MetadataEncoding::Parsed` to `lower_with_metadata`
+or its checked selection, plan or data image counterpart. This lets engines
+load the large exported interface and internal input descriptors as JSON
+instead of compiling their fields as a JavaScript expression. It preserves
+the imported, frozen interface. The emitted bytes and their digest change.
+Read the exported object or the plan manifest when consuming this form.

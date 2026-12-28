@@ -8,9 +8,11 @@ pub struct Emission {
     pub javascript: String,
     pub manifest: Value,
 }
+mod metadata;
+pub use metadata::MetadataEncoding;
 mod data_images;
 mod literal_tables;
-pub use data_images::{DataEmission, lower_with_data_images};
+pub use data_images::{DataEmission, lower_with_data_images, lower_data_images_with_metadata};
 mod value_links;
 pub use value_links::{LibraryEmission, LinkInput, lower_library};
 pub mod definition;
@@ -2391,7 +2393,11 @@ impl Emitter<'_> {
 /// Emit an ES module. Backend implementation and the JavaScript engine are
 /// trusted; checked source/rewrite evidence does not certify emitted machine code.
 pub fn lower(module: &CheckedModule) -> LangResult<Emission> {
-    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new())
+    lower_with_metadata(module, MetadataEncoding::Literal)
+}
+
+pub fn lower_with_metadata(module: &CheckedModule, encoding: MetadataEncoding) -> LangResult<Emission> {
+    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(), encoding)
 }
 /// Emit only the state API used by a packaged application. Private helpers
 /// still run through the ordinary checked emitter, including state float
@@ -2413,7 +2419,7 @@ pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Exports { Module, Application }
+enum Exports { Module(MetadataEncoding), Application }
 
 // A linked module can contain thousands of independently small helpers.
 // Share the existing application graph allowance with ordinary modules,
@@ -2451,13 +2457,17 @@ fn graph_work_spans_many_individually_bounded_helpers() {
 }
 
 pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emission> {
+    lower_planned_with_metadata(plan, MetadataEncoding::Literal)
+}
+
+pub fn lower_planned_with_metadata(plan: &ink_core::planning::CheckedPlan, encoding: MetadataEncoding) -> LangResult<Emission> {
     plan.require_source_layout_and_boundary_capabilities(true,true,true)?;
     plan.require_source_storage_capabilities_with_relations(true,true,true,true)?;
     let layout=ink_core::snapshot::layout(plan.original().program())?;
     let elisions=plan.physical().map(|p|p.plan().record_elisions.iter().map(|l|l.record.clone()).collect()).unwrap_or_default();
     let sums=plan.physical().map(|p|p.plan().sum_spines.iter().map(|l|l.sum_type.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let support=plan.maintained().map(|views|representation_program::maintained_support(plan.module(),views,&elisions,&sum_layout::Sums::new(plan.module().program(),&sums)?,plan.protocol().is_some_and(|p|p.plan().inline_maintenance))).transpose()?;
-    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]),&BTreeMap::new())?;
+    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]),&BTreeMap::new(),encoding)?;
     if let Some(physical)=plan.physical(){
         if !physical.plan().dictionary_tables.is_empty(){
             let selected=plan.module().program().states.iter().map(|s|physical.plan().dictionary_tables.binary_search(&s.name).is_ok()).collect::<Vec<_>>();
@@ -2485,8 +2495,12 @@ pub fn lower_planned(plan: &ink_core::planning::CheckedPlan) -> LangResult<Emiss
 }
 /// Emit selected code with the snapshot origin authenticated by the core.
 pub fn lower_selected(selected: &ink_core::optimisation::CheckedSelection) -> LangResult<Emission> {
+    lower_selected_with_metadata(selected, MetadataEncoding::Literal)
+}
+
+pub fn lower_selected_with_metadata(selected: &ink_core::optimisation::CheckedSelection, encoding: MetadataEncoding) -> LangResult<Emission> {
     let layout = ink_core::snapshot::selected_layout(selected)?;
-    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new())?;
+    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(),encoding)?;
     emission.manifest["selection"] =
         serde_json::to_value(selected.evidence()).map_err(|e| e.to_string())?;
     Ok(emission)
@@ -2500,10 +2514,11 @@ fn lower_with_layout(
     protocol:Option<&ink_core::protocol::CheckedProtocol>,
     kernels:&[Option<String>],
     data_images:&BTreeMap<usize,String>,
+    encoding: MetadataEncoding,
 ) -> LangResult<Emission> {
-    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images,Exports::Module) {
+    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images,Exports::Module(encoding)) {
         Err(error) if error.starts_with("JavaScript emission budget exceeded") =>
-            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images,Exports::Module),
+            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images,Exports::Module(encoding)),
         result => result,
     }
 }
@@ -2554,7 +2569,7 @@ fn emit_indexed(
     // old pass cap. Keep that code-size benefit without emitting the graph
     // twice. Each individual helper still obeys its own work budget.
     let record_copies = record_copies
-        || (exports == Exports::Module && program_nodes.len() > JS_BODY_WORK);
+        || (matches!(exports, Exports::Module(_)) && program_nodes.len() > JS_BODY_WORK);
     let mut emitter = Emitter {
         tables: if data_images.is_empty() {
             ink_core::collection_facts::tables::LiteralTables::analyse(p)
@@ -2772,7 +2787,7 @@ fn emit_indexed(
     }
     emitter.budget = if exports == Exports::Application { remaining } else { body_allowance(destination_work) };
     let (prepared_source, prepared_metadata) = match exports {
-        Exports::Module => prepared::emit(&mut emitter),
+        Exports::Module(_) => prepared::emit(&mut emitter),
         Exports::Application => (String::new(), Vec::new()),
     };
     scalar_records::emit(&mut emitter, &mut javascript);
@@ -2913,9 +2928,11 @@ fn emit_indexed(
     interface["state"] = state.unwrap_or(Value::Null);
     interface["named_types"] = Value::Object(named.into_iter().collect());
     let functions = interface["functions"].as_array().expect("signature array");
+    let Exports::Module(encoding) = exports else { unreachable!() };
+    javascript.push_str("export const metadata = ");
+    encoding.push(&mut javascript, &interface.to_string());
     javascript.push_str(&format!(
-        "export const metadata = {};\nconst __implementations=[{}];\n",
-        interface,
+        ";\nconst __implementations=[{}];\n",
         (0..p.functions.len())
             .map(|i| format!("__fn{i}"))
             .collect::<Vec<_>>()
@@ -2926,7 +2943,9 @@ function __freeze(v) { if(v && typeof v==='object') {Object.values(v).forEach(__
 __freeze(metadata);
 "#);
     if needs_conversion {
-        javascript.push_str(&format!("const __inputTypes={};\n",serde_json::to_string(&input_types).map_err(|e|e.to_string())?));
+        javascript.push_str("const __inputTypes=");
+        encoding.push(&mut javascript, &serde_json::to_string(&input_types).map_err(|e|e.to_string())?);
+        javascript.push_str(";\n");
     }
     drop(input_types);
     if !needs_conversion && p.contracts.precondition_checks.is_empty() {
@@ -3049,6 +3068,9 @@ export function callOwned(name,args,limits={}){
         javascript.push_str(source);
     }
     let mut manifest = interface;
+    if encoding == MetadataEncoding::Parsed {
+        manifest["metadata_encoding"] = json!("parsed");
+    }
     manifest["javascript_sha256"] = json!(format!("{:x}", Sha256::digest(javascript.as_bytes())));
     manifest["trusted"] = json!([
         "Ink checker and source correspondence",

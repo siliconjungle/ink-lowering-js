@@ -1,6 +1,6 @@
 //! Emit checked finite data images as ordinary, separately owned ES modules.
 //! This consumer never discovers recipes or chooses a size/performance policy.
-use super::{Emission, lower, lower_with_layout, quote};
+use super::{Emission, MetadataEncoding, lower_with_metadata, lower_with_layout, quote};
 use ink_core::{core::CheckedModule, data_images::CheckedImages, LangResult};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,8 +12,19 @@ pub struct DataEmission {
 }
 
 pub fn lower_with_data_images(module: &CheckedModule, images: &CheckedImages) -> LangResult<DataEmission> {
+    lower_data_images_with_metadata(module, images, MetadataEncoding::Literal)
+}
+
+pub fn lower_data_images_with_metadata(
+    module: &CheckedModule,
+    images: &CheckedImages,
+    encoding: MetadataEncoding,
+) -> LangResult<DataEmission> {
     let nodes = images.sites(module)?;
     let mut fingerprint = Sha256::new();
+    if encoding == MetadataEncoding::Parsed {
+        fingerprint.update(b"ink-data-images-parsed-metadata-v1\0");
+    }
     fingerprint.update(module.bytes()?);
     for image in images.images() {
         let bytes = image.generator().bytes()?;
@@ -38,7 +49,7 @@ pub fn lower_with_data_images(module: &CheckedModule, images: &CheckedImages) ->
         }
         let index = providers.len();
         shared.insert(key, index);
-        let emission = lower(image.generator())?;
+        let emission = lower_with_metadata(image.generator(), encoding)?;
         bytes = bytes.checked_add(emission.javascript.len()).ok_or("data image emitted byte budget")?;
         if bytes > 4_000_000 { return Err("data image emitted byte budget".into()); }
         let name = format!("ink-data-image-{namespace}-{index}.mjs");
@@ -47,7 +58,7 @@ pub fn lower_with_data_images(module: &CheckedModule, images: &CheckedImages) ->
         providers.push((name, emission));
     }
     let sites = nodes.into_iter().map(|(node, index)| (node, calls[index].clone())).collect::<BTreeMap<_, _>>();
-    let mut program = lower_with_layout(module, None, &BTreeSet::new(), &[], &[], None, &[], &sites)?;
+    let mut program = lower_with_layout(module, None, &BTreeSet::new(), &[], &[], None, &[], &sites, encoding)?;
     program.javascript = imports + &program.javascript;
     program.manifest["javascript_sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(program.javascript.as_bytes())));
     Ok(DataEmission { program, providers })
