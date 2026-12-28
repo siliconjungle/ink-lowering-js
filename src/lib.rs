@@ -40,7 +40,8 @@ mod field_arguments;
 mod scalar_records;
 mod float_islands;
 type Env = BTreeMap<String, (String, Type)>;
-const EXPRESSION_DEPTH: usize = 48;
+// Core depth counts edges. The emitter counts frames, including the root.
+const EXPRESSION_DEPTH: usize = ink_core::core::MAX_EXPRESSION_DEPTH + 1;
 /// Fixed word operations with JavaScript's own 32-bit operators. u32 values
 /// are Numbers in [0, 2^32) and i32 values Numbers in [-2^31, 2^31); the
 /// operators work on exactly those 32 bits, and shift counts are taken modulo
@@ -1381,8 +1382,7 @@ impl Emitter<'_> {
         self.expr_carrier(e, env, want, ExprUse::Value)
     }
     fn expr_carrier(&mut self, e: &Expr, env: &Env, want: Option<&Type>, usage: ExprUse) -> LangResult<String> {
-        // Target resource bound, matching C's scalar emission guard. A known
-        // expression nesting cannot exceed the bounded emitter stack.
+        // Optional rewrites must also stay within the checked depth bound.
         if self.depth >= EXPRESSION_DEPTH {
             return Err("JavaScript expression emission depth budget exceeded".into());
         }
@@ -2432,6 +2432,31 @@ fn body_allowance(remaining: usize) -> usize {
 }
 
 #[test]
+fn contextual_list_dispatch_does_not_reinfer_inner_literals_as_u64() {
+    let code = r#"module Typed;
+        fn value(x:u32)->List<u32>{return [x];}
+        fn frame(x:u32)->List<u32>{
+            return [91].concat(value(x)).concat([44]).concat(value(x)).concat([93]).filter(fn(n)=>n!=0);
+        }"#;
+    let module = CheckedModule::from_source(parse(code).unwrap()).unwrap();
+    lower(&module).unwrap();
+}
+
+#[test]
+fn emit_deep_checked_integer_and_float_chains() {
+    // Build left-associative expressions without extra parser nesting.
+    let code = format!(
+        "module Deep; fn words(x:u32)->u32{{return x{};}} fn floats(x:f32)->f32{{return x{};}}",
+        "+x".repeat(ink_core::core::MAX_EXPRESSION_DEPTH),
+        "+x".repeat(ink_core::core::MAX_EXPRESSION_DEPTH),
+    );
+    let module = CheckedModule::from_source(parse(&code).unwrap()).unwrap();
+    let result = lower(&module).unwrap();
+    assert!(result.javascript.contains("function __fn0("));
+    assert!(result.javascript.contains("function __fn1("));
+}
+
+#[test]
 fn graph_work_spans_many_individually_bounded_helpers() {
     let mut remaining = JS_GRAPH_WORK;
     // Spend the former aggregate budget on 20,000 small helpers.
@@ -2527,9 +2552,33 @@ fn lower_with_layout_inner(
     data_images:&BTreeMap<usize,String>,
     exports: Exports,
 ) -> LangResult<Emission> {
-    ink_core::declarations::indexed(module.program(), || {
+    let emit = || ink_core::declarations::indexed(module.program(), || {
         emit_indexed(module, layout, elisions, sum_types, boundary_readers, protocol, kernels, record_copies, data_images, exports)
-    })
+    });
+    // Deep functions used to be rejected at 48 frames regardless of the
+    // checked language limit. Allow for the emitter and type visitors on
+    // small-stack callers. Keep shallow modules on their calling thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut pending = Vec::new();
+        for function in &module.program().functions {
+            pending.push((&function.body, 0));
+            while let Some((expr, depth)) = pending.pop() {
+                if depth >= 47 {
+                    return std::thread::scope(|scope| {
+                        let worker = std::thread::Builder::new()
+                            .name("ink-js-emission".into())
+                            .stack_size(32 * 1024 * 1024)
+                            .spawn_scoped(scope, emit)
+                            .map_err(|e| format!("cannot start JavaScript emitter: {e}"))?;
+                        worker.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+                    });
+                }
+                pending.extend(ink_core::analysis::children(expr).into_iter().map(|child| (child, depth + 1)));
+            }
+        }
+    }
+    emit()
 }
 
 fn emit_indexed(
