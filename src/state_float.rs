@@ -51,6 +51,7 @@ pub(super) struct Bridges<'a> {
     elisions: &'a BTreeSet<String>,
     sums: &'a Sums,
     conversions: BTreeMap<String, (String, String)>,
+    conversion_bytes: usize,
     wrappers: String,
     functions: BTreeSet<usize>,
 }
@@ -59,7 +60,7 @@ impl<'a> Bridges<'a> {
     /// Optional literal representation support. Unsupported ownership/recursive
     /// float shapes or exhausted schema/source budgets keep the old bit lane.
     pub fn prepare(program: &'a Program, elisions: &'a BTreeSet<String>, sums: &'a Sums) -> Option<Self> {
-        let mut bridge=Self {program,elisions,sums,conversions:BTreeMap::new(),wrappers:String::new(),functions:BTreeSet::new()};
+        let mut bridge=Self {program,elisions,sums,conversions:BTreeMap::new(),conversion_bytes:0,wrappers:String::new(),functions:BTreeSet::new()};
         for (index,f) in program.functions.iter().enumerate() {
             let params=(0..f.params.len()).map(|i|format!("a{i}")).collect::<Vec<_>>();
             let args=f.params.iter().zip(&params).map(|((_,ty),arg)|bridge.convert(ty,arg,true)).collect::<LangResult<Vec<_>>>().ok()?;
@@ -68,14 +69,22 @@ impl<'a> Bridges<'a> {
             if args==params && result==call {continue;}
             bridge.functions.insert(index);
             bridge.wrappers.push_str(&format!("function __stateFn{index}({}){{return {result};}}\n",params.join(",")));
-            if bridge.source().len()>262_144 {return None;}
+            // Each conversion contributes once, even when many wrappers share it.
+            if bridge.conversion_bytes + bridge.wrappers.len() > 262_144 {return None;}
         }
         if observes_stored_word(program) { return None; }
         Some(bridge)
     }
 
     pub fn source(&self) -> String {
-        self.conversions.values().map(|(_,code)|code.as_str()).collect::<String>()+&self.wrappers
+        let size = self.conversion_bytes + self.wrappers.len();
+        let mut source = String::with_capacity(size);
+        for (_, code) in self.conversions.values() {
+            source.push_str(code);
+        }
+        source.push_str(&self.wrappers);
+        debug_assert_eq!(source.len(), size);
+        source
     }
 
     pub fn functions(&self) -> BTreeSet<usize> {self.functions.clone()}
@@ -117,7 +126,38 @@ impl<'a> Bridges<'a> {
             // mutating its private handle behind the ownership analysis.
             _=>return Err("owned state float bridge retains bit execution".into()),
         };
-        self.conversions.insert(key,(name.clone(),format!("function {name}(value){{return {body};}}\n")));
+        let code = format!("function {name}(value){{return {body};}}\n");
+        self.conversion_bytes += code.len();
+        self.conversions.insert(key, (name.clone(), code));
         Ok(format!("{name}({value})"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_conversions_count_once_and_wrappers_retain_the_source_budget() {
+        let program = ink_core::syntax::parse(
+            "module Shared;fn echo(xs:List<f32>)->List<f32>{return xs;}"
+        ).unwrap();
+        let helper = program.functions[0].clone();
+        let sums = Sums::default();
+        let elisions = BTreeSet::new();
+        let prepare = |count: usize| {
+            let mut p = program.clone();
+            p.functions = (0..count).map(|i| {
+                let mut f = helper.clone();
+                f.name = format!("echo_{i}");
+                f
+            }).collect();
+            Bridges::prepare(&p, &elisions, &sums).map(|b| (b.source(), b.conversions.len()))
+        };
+        let (source, conversions) = prepare(1800).unwrap();
+        assert_eq!(conversions, 2);
+        assert_eq!(source.matches("function __stateFn").count(), 1800);
+        assert!(source.len() <= 262_144);
+        assert!(prepare(4200).is_none());
     }
 }
