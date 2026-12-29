@@ -2974,18 +2974,27 @@ fn emit_indexed(
     if has_state || uses("__word(") || uses("__rot") {
         helpers.push_str(include_str!("word.mjs"));
     }
+    // Function bodies, prepared calls and support helpers are final. Retain
+    // only the sum descriptors and the parallel flag while building the
+    // state, wire and value interfaces. Their scratch space need not overlap
+    // the per-expression type cache and code generation tables.
+    let sums = std::mem::take(&mut emitter.equality.sums);
+    let has_callbacks = !emitter.callbacks.is_empty();
+    drop(emitter);
     let signatures = interface["functions"].as_array().expect("signature array");
     let shapes = if helpers.contains("function __representationRaw") {
         record_shapes(p, elisions, if nested_inputs { &input_types } else { &[] }, signatures)?
     } else {
         String::new()
     };
-    javascript = emitter.equality.sums.source()+&format!("const __recordElisions=new Set({});\nconst __nativeF32={native_f32};\n",serde_json::to_string(elisions).map_err(|e|e.to_string())?) + &shapes + &helpers + &javascript;
+    javascript = sums.source()+&format!("const __recordElisions=new Set({});\nconst __nativeF32={native_f32};\n",serde_json::to_string(elisions).map_err(|e|e.to_string())?) + &shapes + &helpers + &javascript;
+    drop(shapes);
+    drop(helpers);
     let (state_code, state) = if !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty() {
         let (code, metadata) = if let Some(layout) = layout {
-            state::emit_with_sums(module, layout, elisions,&emitter.equality.sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
+            state::emit_with_sums(module, layout, elisions,&sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
         } else {
-            state::emit_with_sums(module, &ink_core::snapshot::layout(p)?, elisions,&emitter.equality.sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
+            state::emit_with_sums(module, &ink_core::snapshot::layout(p)?, elisions,&sums,protocol,kernels,state_floats.as_ref().map(|b|b.functions()).unwrap_or_default())?
         };
         (code, Some(metadata))
     } else {
@@ -3001,8 +3010,10 @@ fn emit_indexed(
         javascript.push_str(include_str!("snapshot.mjs"));
         javascript.push_str(&state_code);
     }
+    drop(state_code);
+    drop(state_floats);
     if exports == Exports::Application {
-        if !emitter.callbacks.is_empty() {
+        if has_callbacks {
             javascript.push_str(include_str!("parallel.mjs"));
         }
         // The application host owns the bundle manifest. Its only model
@@ -3027,7 +3038,7 @@ fn emit_indexed(
         interface["functions"].as_array().expect("signature array"), &named,
     )?;
     let compiled = compiled_values::emit(
-        p, elisions, native_f32, &emitter.equality.sums, boundary_readers,
+        p, elisions, native_f32, &sums, boundary_readers,
         &interface["wire"], &named,
     )?;
     interface["state"] = state.unwrap_or(Value::Null);
@@ -3074,7 +3085,7 @@ __freeze(metadata);
     }
     javascript.push_str(ink_abi::VALUE_WIRE_JS_SOURCE);
     javascript.push_str(ink_abi::JSON_VALUE_JS_SOURCE);
-    let mut owned = owned_values::OwnedValues::private(p,elisions,native_f32).with_sums(&emitter.equality.sums);
+    let mut owned = owned_values::OwnedValues::private(p,elisions,native_f32).with_sums(&sums);
     let mut owned_entries = Vec::new();
     let mut unsupported_owned = Vec::new();
     for (i, function) in p.functions.iter().enumerate() {
@@ -3131,7 +3142,6 @@ export function callOwned(name,args,limits={}){
     javascript.push_str(&compiled);
     drop(compiled);
     for (i, f) in p.functions.iter().enumerate() {
-        emitter.diagnostic_context=format!("function {i}: {}",f.name);
         if matches!(f.result, Type::List(_))
             && (!elisions.is_empty() || !sum_types.is_empty()
                 || has_carrier(&interface["functions"][i]["result"]["element"], &["f32", "int", "f64"]))
@@ -3159,7 +3169,7 @@ export function callOwned(name,args,limits={}){
         javascript.push_str(&format!("export function callInto(name,args,destination){{switch(name){{{internal_cases}throw new Error('temporary storage is internal to a pure invocation');}}return functionsInto[name](...args,destination);}}\n"));
     }
 
-    if !emitter.callbacks.is_empty() {
+    if has_callbacks {
         javascript.push_str(include_str!("parallel.mjs"));
     }
     javascript.push_str(&prepared_source);
