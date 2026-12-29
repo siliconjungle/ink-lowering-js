@@ -1,8 +1,50 @@
 //! Private, typed bridges between exact-bit state and native F32 helpers.
 //! No source arithmetic, ownership transfer or public codec changes occur here.
 use super::{descriptor, quote, sum_layout::Sums};
-use ink_core::{syntax::{Program, Type}, LangResult};
+use ink_core::{syntax::{Expr, Program, Type}, LangResult};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn has_float(program: &Program, ty: &Type, seen: &mut BTreeSet<String>) -> bool {
+    match ty {
+        Type::F32=>true,
+        Type::Named(n) if seen.insert(n.clone())=>program.records.get(n).is_some_and(|fields|fields.iter().any(|(_,t)|has_float(program,t,seen))),
+        Type::List(t)|Type::Vector(t,_)|Type::Option(t)|Type::Buffer(t)=>has_float(program,t,seen),
+        Type::Result(a,b)|Type::Map(a,b)|Type::Table(a,b)=>has_float(program,a,seen)||has_float(program,b,seen),
+        _=>false,
+    }
+}
+
+/// A checked value may promise uniqueness under stored-bit equality.
+/// Converting its fields to Numbers can merge distinct NaNs *after* the
+/// invariant was established. Preserve the existing exact carrier throughout
+/// such a module, including constructors that precede any boundary check.
+pub(super) fn requires_exact_values(program: &Program) -> bool {
+    let mut seen = BTreeSet::new();
+    program.contracts.value_invariants.keys().any(|name| {
+        has_float(program, &Type::Named(name.clone()), &mut seen)
+    })
+}
+
+/// A stateful helper can publish a stored sign or payload as a u32, where
+/// a later Number conversion can no longer normalize the result. Narrowing
+/// from f64 already canonicalizes any NaN on both lanes.
+fn observes_stored_word(program: &Program) -> bool {
+    // A declaration with no action or keep cannot exchange values with a
+    // helper. Its functions retain the pure JavaScript Number contract.
+    if program.actions.is_empty() && program.keeps.is_empty() { return false; }
+    program.functions.iter().any(|function| {
+        let mut observes = false;
+        ink_core::analysis::walk(&function.body, |expr| {
+            if let Expr::Call(name, args) = expr {
+                if name == "f32_bits" {
+                    observes |= !matches!(args.as_slice(),
+                        [Expr::Call(conversion, _)] if conversion == "f32_from_f64");
+                }
+            }
+        });
+        observes
+    })
+}
 
 pub(super) struct Bridges<'a> {
     program: &'a Program,
@@ -28,6 +70,7 @@ impl<'a> Bridges<'a> {
             bridge.wrappers.push_str(&format!("function __stateFn{index}({}){{return {result};}}\n",params.join(",")));
             if bridge.source().len()>262_144 {return None;}
         }
+        if observes_stored_word(program) { return None; }
         Some(bridge)
     }
 
@@ -37,18 +80,8 @@ impl<'a> Bridges<'a> {
 
     pub fn functions(&self) -> BTreeSet<usize> {self.functions.clone()}
 
-    fn has_float(&self, ty: &Type, seen: &mut BTreeSet<String>) -> bool {
-        match ty {
-            Type::F32=>true,
-            Type::Named(n) if seen.insert(n.clone())=>self.program.records.get(n).is_some_and(|fields|fields.iter().any(|(_,t)|self.has_float(t,seen))),
-            Type::List(t)|Type::Vector(t,_)|Type::Option(t)|Type::Buffer(t)=>self.has_float(t,seen),
-            Type::Result(a,b)|Type::Map(a,b)|Type::Table(a,b)=>self.has_float(a,seen)||self.has_float(b,seen),
-            _=>false,
-        }
-    }
-
     fn convert(&mut self, ty: &Type, value: &str, native: bool) -> LangResult<String> {
-        if !self.has_float(ty,&mut BTreeSet::new()) {return Ok(value.into());}
+        if !has_float(self.program,ty,&mut BTreeSet::new()) {return Ok(value.into());}
         if *ty==Type::F32 {return Ok(format!("{}({value})",if native {"__nfFromBits"}else{"__nfBits"}));}
         let key=serde_json::to_string(&(ty,native)).map_err(|e|e.to_string())?;
         if let Some((name,code))=self.conversions.get(&key) {

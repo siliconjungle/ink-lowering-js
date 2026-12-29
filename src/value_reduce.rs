@@ -9,7 +9,7 @@ pub(super) struct Reductions<'a> {
     limit: usize,
     elisions: &'a BTreeSet<String>,
     sums: &'a super::sum_layout::Sums,
-    native_f32: bool,
+    float_output: super::compiled_values::F32Output,
     indices: BTreeMap<String, usize>,
     nodes: Vec<Value>,
     functions: Vec<String>,
@@ -20,13 +20,13 @@ impl<'a> Reductions<'a> {
         limit: usize,
         elisions: &'a BTreeSet<String>,
         sums: &'a super::sum_layout::Sums,
-        native_f32: bool,
+        float_output: super::compiled_values::F32Output,
     ) -> Self {
         Self {
             limit,
             elisions,
             sums,
-            native_f32,
+            float_output,
             indices: BTreeMap::new(),
             nodes: vec![],
             functions: vec![],
@@ -58,7 +58,7 @@ impl<'a> Reductions<'a> {
         let (bytes, body) = match kind {
             "unit" => (4, format!("return r[{index}](null,c);")),
             "bool" | "u32" | "i32" | "u64" => (if kind == "bool" {5} else if kind == "u64" {12} else {8}, format!("return r[{index}](value,c);")),
-            "f32" => (8, format!("return r[{index}]({{F32Bits:{}}},c);", if self.native_f32 {"__nfBits(value)"} else {"__bits(__float(value))"})),
+            "f32" => (8, format!("return r[{index}]({{F32Bits:{}}},c);", self.float_output.word())),
             "f64" => (12,format!("return r[{index}]({{F64Bits:__dfBits(value).toString()}},c);")),
             "int" => (4, format!("const text=typeof value==='bigint'?value.toString():value.Int;b.text(text);return r[{index}]({{Int:text}},c);")),
             "string" | "id" | "enum" => (4, format!("b.text(value);return r[{index}](value,c);")),

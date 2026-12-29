@@ -97,3 +97,86 @@ fn recursive_float_shapes_keep_the_existing_bit_lane() {
     assert_eq!(emitted.manifest["f32_computation"],"exact-u32-bits");
     assert!(!emitted.javascript.contains("function __stateFn"));
 }
+
+#[test]
+fn refined_float_fields_keep_distinct_nan_keys_without_state() {
+    let source = r#"module Keys;
+        record Container{markers:List<f32>,}
+        refined record Keys{row:Container,} invariant length(value.row.markers)>=0;
+        fn echo(keys:Keys)->Keys{return keys;}
+        fn bits(keys:Keys)->List<u32>{return keys.row.markers.map(fn(x)=>f32_bits(x));}
+    "#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let emitted = ink_lowering_js::lower(&module).unwrap();
+    assert_eq!(emitted.manifest["f32_computation"], "exact-u32-bits");
+    let root = std::env::temp_dir().join(format!("ink-refined-float-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("module.mjs"), emitted.javascript).unwrap();
+    fs::write(root.join("test.mjs"), r#"
+import assert from 'node:assert/strict';
+import * as m from './module.mjs';
+const expected=[0,0x80000000,0x7fc12345,0x7f812345,0xffc12345];
+const keys={row:{markers:expected.map(F32Bits=>({F32Bits}))}};
+assert.deepEqual(m.call('bits',[keys]),expected);
+const codec=m.compiledValues.echo.result;
+const echoed=m.callCompiled('echo',[m.compiledValues.echo.params[0].capture(keys)]);
+assert.deepEqual(codec.materialize(echoed),keys);
+for(const [encode,decode] of [['encode','decode'],['encodeCompact','decodeCompact']]){
+ const wire=codec[encode](echoed);
+ assert.deepEqual(codec.materialize(codec[decode](wire)),keys);
+}
+const capture=m.compiledValues.bits.params[0].capture(keys);
+const value=m.callCompiled('bits',[capture]);
+assert.deepEqual(m.compiledValues.bits.result.materialize(value),expected);
+"#).unwrap();
+    let result = Command::new("node").arg(root.join("test.mjs")).output().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn unrelated_invariants_do_not_displace_native_f32() {
+    let source = r#"module Keys;
+        refined record Positive{count:u32,} invariant value.count>0;
+        fn key_count(keys:Positive)->u32{return keys.count;}
+        fn scale(x:f32)->f32{return x*x;}
+    "#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let emitted = ink_lowering_js::lower(&module).unwrap();
+    assert_eq!(emitted.manifest["f32_computation"], "native-number");
+}
+
+#[test]
+fn state_helpers_that_publish_float_words_keep_the_observed_sign_and_payload() {
+    let source = r#"module Words;
+        fn words(x:f32)->List<u32>{return [f32_bits(x),f32_bits(-x)];}
+        query read(x:f32)->List<u32>{return words(x);}
+    "#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    let emitted = ink_lowering_js::lower(&module).unwrap();
+    assert_eq!(emitted.manifest["f32_computation"], "exact-u32-bits");
+    let root = std::env::temp_dir().join(format!("ink-word-float-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("module.mjs"), emitted.javascript).unwrap();
+    fs::write(root.join("test.mjs"), r#"
+import assert from 'node:assert/strict';
+import * as m from './module.mjs';
+const state=m.createState();
+for(const F32Bits of [0,0x80000000,0x7f800000,0x7fc12345,0x7f812345,0xffc12345]){
+ const expected=[F32Bits,(F32Bits^0x80000000)>>>0];
+ assert.deepEqual(m.call('words',[{F32Bits}]),expected);
+ assert.deepEqual(state.invoke('read',[{F32Bits}]).result,expected);
+ assert.deepEqual(state.invokePrepared(state.prepare('read',[{F32Bits}])).result,expected);
+}
+"#).unwrap();
+    let result = Command::new("node").arg(root.join("test.mjs")).output().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    let source = r#"module Narrow;
+        fn narrow(x:f64)->u32{return f32_bits(f32_from_f64(x));}
+        query read(x:f64)->u32{return narrow(x);}
+    "#;
+    let module = CheckedModule::from_source(parse(source).unwrap()).unwrap();
+    assert_eq!(ink_lowering_js::lower(&module).unwrap().manifest["f32_computation"], "native-number");
+}

@@ -74,10 +74,29 @@ fn conjunction_guarantees(guard:Option<&Function>,params:&[(String,Type)],predic
     established
 }
 
+/// The ordinary public carrier canonicalizes NaNs. A compiled handle
+/// carrying a checked record must preserve its keys between libraries.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum F32Output {
+    Native,
+    CanonicalBits,
+    CheckedBits,
+}
+
+impl F32Output {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Native => "__nfBits(value)",
+            Self::CanonicalBits => "__bits(__float(value))",
+            Self::CheckedBits => "value>>>0",
+        }
+    }
+}
+
 struct Writers<'a> {
     limit: usize,
     elisions: &'a BTreeSet<String>,
-    native_f32: bool,
+    float_output: F32Output,
     sums:super::sum_layout::Sums,
     functions: BTreeMap<String, (String, String)>,
 }
@@ -106,13 +125,7 @@ impl Writers<'_> {
             "i32" => "writer.word(value>>>0);".into(),
             "u64" => "writer.wide(value);".into(),
             "f64" => "writer.wide(__dfBits(value));".into(),
-            "f32" => {
-                if self.native_f32 {
-                    "writer.word(__nfBits(value));".into()
-                } else {
-                    "writer.word(__bits(__float(value)));".into()
-                }
-            }
+            "f32" => format!("writer.word({});", self.float_output.word()),
             "int" => "writer.text(value.toString(),compact);".into(),
             "string" | "id" | "enum" => "writer.text(value,compact);".into(),
             "record" => {
@@ -173,23 +186,24 @@ impl Writers<'_> {
 pub(super) fn emit(
     p: &Program,
     elisions: &BTreeSet<String>,
-    native_f32: bool,
+    float_output: F32Output,
     sums:&super::sum_layout::Sums,
     boundaries:&[ink_core::physical::BoundaryReader],
     contract:&serde_json::Value,
     named: &BTreeMap<String, Value>,
 ) -> LangResult<String> {
+    let native_f32 = float_output == F32Output::Native;
     let limit = super::schema_allowance(p);
     let mut capture = super::value_capture::Captures::new(limit, elisions, native_f32).with_sums(sums);
     let mut constructors=super::constructors::Constructors::new(limit, elisions,sums);
-    let mut reductions=super::value_reduce::Reductions::new(limit, elisions,sums,native_f32);
+    let mut reductions=super::value_reduce::Reductions::new(limit, elisions,sums,float_output);
     let mut read = super::wire_values::WireValues::private(p, elisions, native_f32).with_sums(sums);
-    let mut owned = super::owned_values::OwnedValues::private(p, elisions, native_f32).with_sums(sums).with_namespace("__compiledOwnedValue");
-    let mut destination = super::owned_values::OwnedValues::private(p, elisions, native_f32).with_sums(sums).with_public_numbers().with_namespace("__destinationOwnedValue");
+    let mut owned = super::owned_values::OwnedValues::private(p, elisions, float_output).with_sums(sums).with_namespace("__compiledOwnedValue");
+    let mut destination = super::owned_values::OwnedValues::private(p, elisions, float_output).with_sums(sums).with_public_numbers().with_namespace("__destinationOwnedValue");
     let mut write = Writers {
         limit,
         elisions,
-        native_f32,
+        float_output,
         sums:sums.clone(),
         functions: BTreeMap::new(),
     };

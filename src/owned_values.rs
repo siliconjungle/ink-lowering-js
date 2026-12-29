@@ -1,5 +1,5 @@
 //! Literal owned public copies of already well-typed private results.
-use super::{descriptor, quote};
+use super::{compiled_values::F32Output, descriptor, quote};
 use ink_core::{syntax::{Program, Type}, LangResult};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,14 +8,14 @@ pub(super) struct OwnedValues<'a> {
     program: &'a Program,
     elisions: BTreeSet<String>,
     sums:super::sum_layout::Sums,
-    native_f32: bool,
+    float_output: F32Output,
     public_numbers: bool,
     namespace: &'static str,
     functions: BTreeMap<String, (String, String)>,
 }
 impl<'a> OwnedValues<'a> {
-    pub fn private(program: &'a Program,elisions:&BTreeSet<String>,native_f32:bool) -> Self {
-        Self{program,elisions:elisions.clone(),sums:Default::default(),native_f32,public_numbers:false,namespace:"__ownedValue",functions:BTreeMap::new()}
+    pub fn private(program: &'a Program,elisions:&BTreeSet<String>,float_output:F32Output) -> Self {
+        Self{program,elisions:elisions.clone(),sums:Default::default(),float_output,public_numbers:false,namespace:"__ownedValue",functions:BTreeMap::new()}
     }
     pub fn with_public_numbers(mut self)->Self{self.public_numbers=true;self}
     pub fn with_namespace(mut self,namespace:&'static str)->Self{self.namespace=namespace;self}
@@ -48,7 +48,16 @@ impl<'a> OwnedValues<'a> {
             "u32" => (8, "return value>>>0;".into()),
             "i32" => (8, "return value|0;".into()),
             "u64" => (12, "return BigInt(value);".into()),
-            "f32" => (8, if self.public_numbers {if self.native_f32 {"return __nfOutput(value);".into()}else{"const number=__float(value);return Number.isFinite(number)?number:{F32Bits:__bits(number)};".into()}}else if !self.native_f32 {"return {F32Bits:value===0?0:__bits(__float(value))};".into()} else {"const bits=__bits(__nfValue(value));return {F32Bits:bits===0?0:bits};".into()}),
+            // A compiled value with an exact carrier already owns the word.
+            // A Number round trip would invalidate checked distinct-NaN keys.
+            "f32" => (8, match (self.public_numbers, self.float_output) {
+                (true, F32Output::Native) => "return __nfOutput(value);",
+                (true, F32Output::CanonicalBits) => "const number=__float(value);return Number.isFinite(number)?number:{F32Bits:__bits(number)};",
+                (false, F32Output::CanonicalBits) => "return {F32Bits:value===0?0:__bits(__float(value))};",
+                (true, F32Output::CheckedBits) => "const number=__float(value);return Number.isFinite(number)?number:{F32Bits:value>>>0};",
+                (false, F32Output::Native) => "const bits=__bits(__nfValue(value));return {F32Bits:bits===0?0:bits};",
+                (false, F32Output::CheckedBits) => "return {F32Bits:value>>>0};",
+            }.into()),
             "f64" => (12,if self.public_numbers {"return __dfOutput(value);".into()}else{"return {F64Bits:__dfBits(value).toString()};".into()}),
             "int" => (4, "const text=typeof value==='bigint'?value.toString():value.Int;budget.text(text);return {Int:text};".into()),
             "string" | "id" | "enum" => (4, "budget.text(value);return value;".into()),

@@ -2650,8 +2650,10 @@ fn emit_indexed(
     let sums=sum_layout::Sums::new(p,sum_types)?;
     // Pure helpers compute in native carriers; state/actions retain exact bits.
     // Unsupported bridge shapes preserve the previous whole-module bit lane.
-    let state_floats=has_state.then(||state_float::Bridges::prepare(p,elisions,&sums)).flatten();
-    let native_f32 = !has_state || state_floats.is_some();
+    let exact_values = state_float::requires_exact_values(p);
+    let state_floats = (has_state && !exact_values)
+        .then(|| state_float::Bridges::prepare(p, elisions, &sums)).flatten();
+    let native_f32 = !exact_values && (!has_state || state_floats.is_some());
     let mut equality=TypedEquality::new(p,"__valueEqual");
     equality.native_f32=native_f32;
     equality.elisions=elisions.clone();
@@ -3037,8 +3039,11 @@ fn emit_indexed(
     interface["wire"] = ink_abi::wire_contract::described_contract(
         interface["functions"].as_array().expect("signature array"), &named,
     )?;
+    use compiled_values::F32Output;
+    let public_float = if native_f32 { F32Output::Native } else { F32Output::CanonicalBits };
+    let compiled_float = if exact_values { F32Output::CheckedBits } else { public_float };
     let compiled = compiled_values::emit(
-        p, elisions, native_f32, &sums, boundary_readers,
+        p, elisions, compiled_float, &sums, boundary_readers,
         &interface["wire"], &named,
     )?;
     interface["state"] = state.unwrap_or(Value::Null);
@@ -3085,7 +3090,7 @@ __freeze(metadata);
     }
     javascript.push_str(ink_abi::VALUE_WIRE_JS_SOURCE);
     javascript.push_str(ink_abi::JSON_VALUE_JS_SOURCE);
-    let mut owned = owned_values::OwnedValues::private(p,elisions,native_f32).with_sums(&sums);
+    let mut owned = owned_values::OwnedValues::private(p,elisions,public_float).with_sums(&sums);
     let mut owned_entries = Vec::new();
     let mut unsupported_owned = Vec::new();
     for (i, function) in p.functions.iter().enumerate() {
