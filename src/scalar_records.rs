@@ -50,7 +50,7 @@ pub(super) fn straight(f: &Function, p: &Program) -> bool {
             Expr::Call(n, _)
                 if ink_core::primitives::primitive(n)
                     || n == "sqrt"
-                    || p.functions.iter().any(|f| &f.name == n) => {}
+                    || ink_core::declarations::function(p, n).is_some() => {}
             _ => return false,
         }
         pending.extend(analysis::children(e));
