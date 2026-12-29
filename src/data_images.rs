@@ -58,7 +58,7 @@ pub fn lower_data_images_with_metadata(
         providers.push((name, emission));
     }
     let sites = nodes.into_iter().map(|(node, index)| (node, calls[index].clone())).collect::<BTreeMap<_, _>>();
-    let mut program = lower_with_layout(module, None, &BTreeSet::new(), &[], &[], None, &[], &sites, encoding)?;
+    let mut program = lower_with_layout(module, None, &BTreeSet::new(), &[], &[], None, &[], &sites, super::Exports::module(encoding))?;
     program.javascript = imports + &program.javascript;
     program.manifest["javascript_sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(program.javascript.as_bytes())));
     Ok(DataEmission { program, providers })

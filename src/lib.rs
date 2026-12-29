@@ -134,6 +134,29 @@ impl Drop for DeclaredScope {
         DECLARED.with(|slot| *slot.borrow_mut() = previous);
     }
 }
+// A full export embeds all logical signatures in one JavaScript module.
+// Even a very small checked program can describe a tree with billions of
+// fields. Reject only when the type JSON alone exceeds V8's 64-bit string
+// limit (v8::String::kMaxLength), before expanding that tree.
+fn check_module_size(p: &Program) -> LangResult<()> {
+    const V8_MAX_STRING_LENGTH: usize = (1 << 29) - 24;
+    DECLARED.with(|slot| {
+        let declared = slot.borrow();
+        let Some((program, [records, enums, ids])) = declared.as_ref() else {return Ok(());};
+        if *program != p as *const Program as usize {return Ok(());}
+        let types = p.functions.iter().flat_map(|f|
+            f.params.iter().map(|(_,ty)|ty).chain(std::iter::once(&f.result)));
+        let bounds = ink_abi::descriptor_size::estimate(types, records, enums, ids)?;
+        let size = bounds.signatures.saturating_add(bounds.named);
+        if size > V8_MAX_STRING_LENGTH {
+            return Err(format!(
+                "full JavaScript export needs at least {size} code units for type descriptions alone, exceeding V8's {V8_MAX_STRING_LENGTH} limit. Use build-app for an application or split the exported interface"
+            ));
+        }
+        Ok(())
+    })
+}
+
 // Inspect the same kinds as the representation bridge without printing the
 // entire interface (potentially many MiB) to search for a descriptor tag.
 fn has_carrier(value: &Value, kinds: &[&str]) -> bool {
@@ -2447,7 +2470,7 @@ pub fn lower(module: &CheckedModule) -> LangResult<Emission> {
 }
 
 pub fn lower_with_metadata(module: &CheckedModule, encoding: MetadataEncoding) -> LangResult<Emission> {
-    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(), encoding)
+    lower_with_layout(module, None, &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(), Exports::module(encoding))
 }
 /// Emit only the state API used by a packaged application. Private helpers
 /// still run through the ordinary checked emitter, including state float
@@ -2469,7 +2492,36 @@ pub fn lower_application(module: &CheckedModule) -> LangResult<String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Exports { Module(MetadataEncoding), Application }
+enum Exports {
+    Module {
+        encoding: MetadataEncoding,
+        exact_words: bool,
+    },
+    Application,
+}
+impl Exports {
+    fn module(encoding: MetadataEncoding) -> Self {
+        Self::Module {
+            encoding,
+            exact_words: false,
+        }
+    }
+    fn transformed(
+        encoding: MetadataEncoding,
+        input: &CheckedModule,
+        output: &CheckedModule,
+    ) -> Self {
+        // A checked rewrite can move a sign change across f32_bits, or
+        // eliminate a bit round trip. Normalizing a NaN between the two
+        // operations would make an integer result depend on the rewrite.
+        let exact_words = state_float::observes_word(input.program())
+            || state_float::observes_word(output.program());
+        Self::Module {
+            encoding,
+            exact_words,
+        }
+    }
+}
 
 // A linked module can contain thousands of independently small helpers.
 // Share the existing application graph allowance with ordinary modules,
@@ -2542,7 +2594,7 @@ pub fn lower_planned_with_metadata(plan: &ink_core::planning::CheckedPlan, encod
     let elisions=plan.physical().map(|p|p.plan().record_elisions.iter().map(|l|l.record.clone()).collect()).unwrap_or_default();
     let sums=plan.physical().map(|p|p.plan().sum_spines.iter().map(|l|l.sum_type.clone()).collect::<Vec<_>>()).unwrap_or_default();
     let support=plan.maintained().map(|views|representation_program::maintained_support(plan.module(),views,&elisions,&sum_layout::Sums::new(plan.module().program(),&sums)?,plan.protocol().is_some_and(|p|p.plan().inline_maintenance))).transpose()?;
-    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]),&BTreeMap::new(),encoding)?;
+    let mut emission=lower_with_layout(plan.module(),Some(&layout),&elisions,&sums,plan.physical().map(|p|p.plan().boundary_readers.as_slice()).unwrap_or(&[]),plan.protocol(),support.as_ref().map(|s|s.kernels.as_slice()).unwrap_or(&[]),&BTreeMap::new(),Exports::transformed(encoding, plan.original(), plan.module()))?;
     if let Some(physical)=plan.physical(){
         if !physical.plan().dictionary_tables.is_empty(){
             let selected=plan.module().program().states.iter().map(|s|physical.plan().dictionary_tables.binary_search(&s.name).is_ok()).collect::<Vec<_>>();
@@ -2575,7 +2627,7 @@ pub fn lower_selected(selected: &ink_core::optimisation::CheckedSelection) -> La
 
 pub fn lower_selected_with_metadata(selected: &ink_core::optimisation::CheckedSelection, encoding: MetadataEncoding) -> LangResult<Emission> {
     let layout = ink_core::snapshot::selected_layout(selected)?;
-    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(),encoding)?;
+    let mut emission = lower_with_layout(selected.module(), Some(&layout), &BTreeSet::new(),&[],&[],None,&[],&BTreeMap::new(),Exports::transformed(encoding, selected.input_module(), selected.module()))?;
     emission.manifest["selection"] =
         serde_json::to_value(selected.evidence()).map_err(|e| e.to_string())?;
     Ok(emission)
@@ -2589,11 +2641,11 @@ fn lower_with_layout(
     protocol:Option<&ink_core::protocol::CheckedProtocol>,
     kernels:&[Option<String>],
     data_images:&BTreeMap<usize,String>,
-    encoding: MetadataEncoding,
+    exports: Exports,
 ) -> LangResult<Emission> {
-    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images,Exports::Module(encoding)) {
+    match lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,false,data_images,exports) {
         Err(error) if error.starts_with("JavaScript emission budget exceeded") =>
-            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images,Exports::Module(encoding)),
+            lower_with_layout_inner(module,layout,elisions,sum_types,boundary_readers,protocol,kernels,true,data_images,exports),
         result => result,
     }
 }
@@ -2646,11 +2698,15 @@ fn emit_indexed(
 ) -> LangResult<Emission> {
     let p = module.program();
     let _declared = DeclaredScope::enter(p);
+    if matches!(exports, Exports::Module { .. }) {
+        check_module_size(p)?;
+    }
     let has_state = !p.actions.is_empty() || !p.states.is_empty() || !p.keeps.is_empty();
     let sums=sum_layout::Sums::new(p,sum_types)?;
     // Pure helpers compute in native carriers; state/actions retain exact bits.
     // Unsupported bridge shapes preserve the previous whole-module bit lane.
-    let exact_values = state_float::requires_exact_values(p);
+    let exact_values = matches!(exports, Exports::Module { exact_words: true, .. })
+        || state_float::requires_exact_values(p);
     let state_floats = (has_state && !exact_values)
         .then(|| state_float::Bridges::prepare(p, elisions, &sums)).flatten();
     let native_f32 = !exact_values && (!has_state || state_floats.is_some());
@@ -2664,7 +2720,7 @@ fn emit_indexed(
     // old pass cap. Keep that code-size benefit without emitting the graph
     // twice. Each individual helper still obeys its own work budget.
     let record_copies = record_copies
-        || (matches!(exports, Exports::Module(_)) && program_nodes.len() > JS_BODY_WORK);
+        || (matches!(exports, Exports::Module { .. }) && program_nodes.len() > JS_BODY_WORK);
     let mut emitter = Emitter {
         tables: if data_images.is_empty() {
             ink_core::collection_facts::tables::LiteralTables::analyse(p)
@@ -2881,7 +2937,7 @@ fn emit_indexed(
     }
     emitter.budget = if exports == Exports::Application { remaining } else { body_allowance(destination_work) };
     let (prepared_source, prepared_metadata) = match exports {
-        Exports::Module(_) => prepared::emit(&mut emitter),
+        Exports::Module { .. } => prepared::emit(&mut emitter),
         Exports::Application => (String::new(), Vec::new()),
     };
     scalar_records::emit(&mut emitter, &mut javascript);
@@ -3049,7 +3105,7 @@ fn emit_indexed(
     interface["state"] = state.unwrap_or(Value::Null);
     interface["named_types"] = Value::Object(named.into_iter().collect());
     let functions = interface["functions"].as_array().expect("signature array");
-    let Exports::Module(encoding) = exports else { unreachable!() };
+    let Exports::Module { encoding, .. } = exports else { unreachable!() };
     javascript.push_str("export const metadata = ");
     encoding.push(&mut javascript, &interface.to_string());
     javascript.push_str(&format!(

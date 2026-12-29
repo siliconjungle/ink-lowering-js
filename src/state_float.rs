@@ -25,13 +25,10 @@ pub(super) fn requires_exact_values(program: &Program) -> bool {
     })
 }
 
-/// A stateful helper can publish a stored sign or payload as a u32, where
+/// A helper can publish a stored sign or payload as a u32, where
 /// a later Number conversion can no longer normalize the result. Narrowing
 /// from f64 already canonicalizes any NaN on both lanes.
-fn observes_stored_word(program: &Program) -> bool {
-    // A declaration with no action or keep cannot exchange values with a
-    // helper. Its functions retain the pure JavaScript Number contract.
-    if program.actions.is_empty() && program.keeps.is_empty() { return false; }
+pub(super) fn observes_word(program: &Program) -> bool {
     program.functions.iter().any(|function| {
         let mut observes = false;
         ink_core::analysis::walk(&function.body, |expr| {
@@ -52,6 +49,7 @@ pub(super) struct Bridges<'a> {
     sums: &'a Sums,
     conversions: BTreeMap<String, (String, String)>,
     conversion_bytes: usize,
+    no_float: BTreeSet<String>,
     wrappers: String,
     functions: BTreeSet<usize>,
 }
@@ -60,8 +58,13 @@ impl<'a> Bridges<'a> {
     /// Optional literal representation support. Unsupported ownership/recursive
     /// float shapes or exhausted schema/source budgets keep the old bit lane.
     pub fn prepare(program: &'a Program, elisions: &'a BTreeSet<String>, sums: &'a Sums) -> Option<Self> {
-        let mut bridge=Self {program,elisions,sums,conversions:BTreeMap::new(),conversion_bytes:0,wrappers:String::new(),functions:BTreeSet::new()};
+        let mut bridge=Self {program,elisions,sums,conversions:BTreeMap::new(),conversion_bytes:0,no_float:BTreeSet::new(),wrappers:String::new(),functions:BTreeSet::new()};
         for (index,f) in program.functions.iter().enumerate() {
+            // Avoid formatting and comparing a wrapper that carries no F32.
+            if !bridge.needs_conversion(&f.result)
+                && !f.params.iter().any(|(_,ty)| bridge.needs_conversion(ty)) {
+                continue;
+            }
             let params=(0..f.params.len()).map(|i|format!("a{i}")).collect::<Vec<_>>();
             let args=f.params.iter().zip(&params).map(|((_,ty),arg)|bridge.convert(ty,arg,true)).collect::<LangResult<Vec<_>>>().ok()?;
             let call=format!("__fn{index}({})",args.join(","));
@@ -72,7 +75,9 @@ impl<'a> Bridges<'a> {
             // Each conversion contributes once, even when many wrappers share it.
             if bridge.conversion_bytes + bridge.wrappers.len() > 262_144 {return None;}
         }
-        if observes_stored_word(program) { return None; }
+        if (!program.actions.is_empty() || !program.keeps.is_empty()) && observes_word(program) {
+            return None;
+        }
         Some(bridge)
     }
 
@@ -89,8 +94,28 @@ impl<'a> Bridges<'a> {
 
     pub fn functions(&self) -> BTreeSet<usize> {self.functions.clone()}
 
+    fn needs_conversion(&mut self, ty: &Type) -> bool {
+        if *ty == Type::F32 {
+            return true;
+        }
+        if matches!(ty, Type::Named(name) if self.no_float.contains(name)) {
+            return false;
+        }
+        let mut visited = BTreeSet::new();
+        if !has_float(self.program, ty, &mut visited) {
+            // Only a completed negative traversal proves *every* visited
+            // record contains no float. A positive walk can stop early,
+            // including in a cycle whose float field was visited later.
+            for name in visited {
+                self.no_float.insert(name);
+            }
+            return false;
+        }
+        true
+    }
+
     fn convert(&mut self, ty: &Type, value: &str, native: bool) -> LangResult<String> {
-        if !has_float(self.program,ty,&mut BTreeSet::new()) {return Ok(value.into());}
+        if !self.needs_conversion(ty) { return Ok(value.into()); }
         if *ty==Type::F32 {return Ok(format!("{}({value})",if native {"__nfFromBits"}else{"__nfBits"}));}
         let key=serde_json::to_string(&(ty,native)).map_err(|e|e.to_string())?;
         if let Some((name,code))=self.conversions.get(&key) {
@@ -159,5 +184,35 @@ mod tests {
         assert_eq!(source.matches("function __stateFn").count(), 1800);
         assert!(source.len() <= 262_144);
         assert!(prepare(4200).is_none());
+    }
+    #[test]
+    fn a_walk_that_finds_a_float_never_marks_a_cycle_as_float_free() {
+        let program = ink_core::syntax::parse(
+            "module Cycle;record A{bs:List<B>,marker:f32,}record B{items:List<A>,}fn echo(bs:List<A>)->List<A>{return bs;}"
+        ).unwrap();
+        assert!(Bridges::prepare(&program, &BTreeSet::new(), &Sums::default()).is_none());
+    }
+
+    #[test]
+    fn transformed_calls_check_both_sides_of_a_removed_word_observation() {
+        use crate::{CheckedModule, Exports, MetadataEncoding};
+        let module = |body| {
+            let source = format!("module Words;fn echo(x:u32)->u32{{return {body};}}");
+            CheckedModule::from_source(ink_core::syntax::parse(&source).unwrap()).unwrap()
+        };
+        let bits = module("f32_bits(f32_from_bits(x))");
+        let identity = module("x");
+        let exact = |a, b| {
+            matches!(
+                Exports::transformed(MetadataEncoding::Literal, a, b),
+                Exports::Module {
+                    exact_words: true,
+                    ..
+                }
+            )
+        };
+        assert!(exact(&bits, &identity));
+        assert!(exact(&identity, &bits));
+        assert!(!exact(&identity, &identity));
     }
 }
