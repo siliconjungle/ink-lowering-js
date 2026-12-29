@@ -61,3 +61,59 @@ if(Array.isArray(expected)){const out=new Array(expected.length+5).fill('tail');
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn separate_entries_reuse_locals_without_aliasing_nested_worker_callbacks() {
+    let module = CheckedModule::from_source(
+        parse(
+            r#"module WorkerScopes;
+fn add(xs:List<u32>,v0:u32)->List<u32>{
+    return parallel_map(xs,1,fn(i)=>fn(v)=>v+v0+i);
+}
+fn product(xs:List<u32>,v0:u32)->List<u32>{
+    return parallel_map(xs,1,fn(i)=>fn(v)=>v*v0+i);
+}
+fn nested(xs:List<u32>,ys:List<u32>,v0:u32)->List<List<u32>>{
+    return parallel_map(xs,1,fn(i)=>fn(x)=>parallel_map(ys,1,fn(j)=>fn(y)=>x+y+i+j+v0));
+}
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let js = ink_lowering_js::lower(&module).unwrap().javascript;
+    for i in 0..3 {
+        assert!(js.contains(&format!("function __fn{i}(v0,")), "entry {i}");
+    }
+    let dir = std::env::temp_dir().join(format!("ink-worker-scope-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("program.mjs"), js).unwrap();
+    fs::write(
+        dir.join("check.mjs"),
+        r#"import assert from 'node:assert/strict';
+import {functions, parallelStatistics} from './program.mjs';
+for(const v0 of [5,9]){
+    const xs=[1,2,4],ys=[10,20];
+    assert.deepEqual(functions.add(xs,v0),xs.map((x,i)=>x+v0+i));
+    assert.deepEqual(functions.product(xs,v0),xs.map((x,i)=>x*v0+i));
+    assert.deepEqual(functions.nested(xs,ys,v0),xs.map((x,i)=>ys.map((y,j)=>x+y+i+j+v0)));
+}
+assert.equal(parallelStatistics().dispatches>0,process.env.INK_THREADS==='2');
+"#,
+    )
+    .unwrap();
+    for threads in ["1", "2"] {
+        let output = Command::new("node")
+            .arg(dir.join("check.mjs"))
+            .env("INK_THREADS", threads)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

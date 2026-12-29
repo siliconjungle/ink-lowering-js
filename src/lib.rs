@@ -732,13 +732,24 @@ impl Emitter<'_> {
     }
     // These facts describe fresh locals in one emitted function. Nested
     // callbacks and inlining inherit the current scope, but an independent
-    // entry cannot reference it. Names and module-wide helpers stay global.
+    // entry cannot reference it.
     fn clear_local_facts(&mut self) {
         self.immutable_locals.clear();
         self.split.clear();
         self.f32_numbers.clear();
         self.normalized_f32.clear();
         self.bit_f32_numbers.clear();
+    }
+    // Independent functions have disjoint local scopes. Keep their generated
+    // identifiers short even when a module has thousands of earlier entries.
+    // Clearing facts alone (e.g. within a prepared entry) must not reuse names.
+    fn begin_entry(&mut self, allowance: usize, locals: scalar_records::LocalValues) {
+        self.clear_local_facts();
+        // A literal's text can be identical in two functions while the
+        // logical slots of its nested records have different local names.
+        self.local_values = locals;
+        self.next = 0;
+        self.budget = allowance;
     }
     fn fresh(&mut self) -> String {
         let n = format!("v{}", self.next);
@@ -793,7 +804,6 @@ impl Emitter<'_> {
                     && !ink_core::local_collections::owned(t, self.p)
             })
             .collect();
-        let name = self.fresh();
         let saved = std::mem::take(&mut self.lines);
         let mut local = Env::new();
         for (i, (n, (_, t))) in captures.iter().enumerate() {
@@ -806,6 +816,9 @@ impl Emitter<'_> {
         )?;
         let value = self.expr(body, &local, Some(result))?;
         let lines = std::mem::replace(&mut self.lines, saved);
+        // Worker keys, unlike locals, must be unique across the module. A
+        // nested parallel expression can append its own callback in expr().
+        let name = format!("c{}", self.callbacks.len());
         self.callbacks.push((
             name.clone(),
             format!("function(captures,index,item){{{lines}return {value};}}"),
@@ -2772,8 +2785,7 @@ fn emit_indexed(
     let mut remaining = JS_GRAPH_WORK;
     for (i, f) in p.functions.iter().enumerate() {
         let allowance = body_allowance(remaining);
-        emitter.clear_local_facts();
-        emitter.budget = allowance;
+        emitter.begin_entry(allowance, scalar_records::LocalValues::for_function(f, p));
         emitter.diagnostic_context=format!("function {i}: {}",f.name);
         emitter.float_scan_work = 512;
         let mut env = Env::new();
@@ -2785,7 +2797,6 @@ fn emit_indexed(
             vars.push(v);
         }
         emitter.lines.clear();
-        emitter.local_values = scalar_records::LocalValues::for_function(f,p);
         emitter.normalize_parameters(f,&vars);
         emitter.in_place = if ink_core::recursion::recursive(f) {
             Default::default()
@@ -2901,8 +2912,7 @@ fn emit_indexed(
             continue;
         }
         let allowance = body_allowance(destination_work);
-        emitter.clear_local_facts();
-        emitter.budget = allowance;
+        emitter.begin_entry(allowance, Default::default());
         let mut env = Env::new();
         let mut vars = Vec::new();
         for (n, t) in &f.params {
